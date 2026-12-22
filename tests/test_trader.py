@@ -1,0 +1,181 @@
+import copy
+import json
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from trader import account, market, run, strategy
+
+CONFIG = json.loads((run.ROOT / "config.json").read_text("utf-8"))
+NOW = datetime(2026, 12, 22, 15, tzinfo=timezone.utc)
+
+
+class FakeMarket:
+    """价格、资金费率和动量都可控的行情源。"""
+
+    def __init__(self, now=NOW):
+        self.now = now
+        self.prices = {s: 100.0 for s in CONFIG["symbols"]}
+        self.growth = {s: 0.01 * i for i, s in enumerate(CONFIG["symbols"])}
+        self.rates = []
+        self.half_spread = 0.0
+        self.signals_down = False
+
+    def quote(self, symbol):
+        p = self.prices[symbol]
+        return {"bid": p * (1 - self.half_spread), "ask": p * (1 + self.half_spread), "mid": p,
+                "ts": int(self.now.timestamp() * 1000)}
+
+    def lot(self, symbol):
+        return 0.01
+
+    def funding(self, symbol, after_ms):
+        return [(t, r) for t, r in self.rates if t > after_ms]
+
+    def recent_closes(self, symbol, now):
+        if self.signals_down:
+            raise market.MarketError("断线")
+        return [(f"d{i:03}", 100.0) for i in range(200)] + [("d200", 100 * (1 + self.growth[symbol]))]
+
+
+def ms(when):
+    return int(when.timestamp() * 1000)
+
+
+class StrategyTest(unittest.TestCase):
+    def test_momentum(self):
+        self.assertIsNone(strategy.momentum([1, 2, 3], 3))
+        self.assertAlmostEqual(strategy.momentum([1, 2, 3, 4], 3), 3)
+
+    def test_only_rising_stocks_and_rest_in_cash(self):
+        self.assertEqual(strategy.target_weights({"A": 0.2, "B": -0.1, "C": None}, 3), {"A": 1 / 3})
+
+
+class AccountTest(unittest.TestCase):
+    def setUp(self):
+        self.state = account.new_state(10000, 0)
+        self.costs = {"taker_fee": 0.001, "slippage": 0.0}
+
+    def quote(self, price):
+        return {"bid": price, "ask": price, "mid": price, "ts": 0}
+
+    def test_round_trip(self):
+        account.trade(self.state, "X", 10, self.quote(100), self.costs, 0)
+        self.assertAlmostEqual(self.state["cash"], 9999)
+        self.assertAlmostEqual(account.equity(self.state, {"X": 110}), 10099)
+        account.trade(self.state, "X", -10, self.quote(110), self.costs, 1)
+        self.assertAlmostEqual(self.state["cash"], 10000 + 100 - 1 - 1.1)
+        self.assertEqual(self.state["positions"], {})
+
+    def test_average_entry(self):
+        account.trade(self.state, "X", 1, self.quote(100), self.costs, 0)
+        account.trade(self.state, "X", 3, self.quote(200), self.costs, 0)
+        self.assertAlmostEqual(self.state["positions"]["X"]["entry"], 175)
+
+    def test_cannot_oversell(self):
+        with self.assertRaises(ValueError):
+            account.trade(self.state, "X", -1, self.quote(100), self.costs, 0)
+
+    def test_slippage_is_always_against_us(self):
+        costs = {"taker_fee": 0, "slippage": 0.01}
+        self.assertAlmostEqual(account.trade(self.state, "X", 1, self.quote(100), costs, 0)["price"], 101)
+        self.assertAlmostEqual(account.trade(self.state, "X", -1, self.quote(100), costs, 0)["price"], 99)
+
+    def test_funding_long_pays_positive_rate(self):
+        account.trade(self.state, "X", 10, self.quote(100), {"taker_fee": 0, "slippage": 0}, 5)
+        self.assertAlmostEqual(account.apply_funding(self.state, "X", [(6, 0.001), (7, 0.002)], 100), 3)
+        self.assertAlmostEqual(self.state["cash"], 9997)
+        self.assertEqual(self.state["positions"]["X"]["funded_to"], 7)
+
+    def test_floor_lot(self):
+        self.assertEqual(account.floor_lot(9.689, 0.01), 9.68)
+        self.assertEqual(account.floor_lot(0.29, 0.01), 0.29)
+        self.assertEqual(account.floor_lot(7.9, 1), 7)
+
+
+class StepTest(unittest.TestCase):
+    def setUp(self):
+        self.market = FakeMarket()
+        self.state = account.new_state(10000, ms(NOW))
+
+    def step(self, now=NOW):
+        self.market.now = now
+        return run.step(self.state, CONFIG, now, self.market)
+
+    def test_first_run_buys_top_three_without_leverage(self):
+        trades, snap = self.step()
+        self.assertEqual({t["symbol"] for t in trades}, set(CONFIG["symbols"][-3:]))
+        notional = sum(p["qty"] * 100 for p in self.state["positions"].values())
+        self.assertLessEqual(notional, snap["equity"])
+        self.assertGreater(notional, 9900)
+        self.assertEqual(snap["hold"], 10000)
+
+    def test_trades_once_per_month_and_rotates_next_month(self):
+        self.step()
+        self.assertEqual(self.step(NOW + timedelta(hours=1))[0], [])
+        self.market.growth["AAPL"] = 0.5
+        trades, _ = self.step(NOW + timedelta(days=15))
+        self.assertEqual(trades[0]["side"], "sell")
+        self.assertIn("AAPL", self.state["positions"])
+        self.assertEqual(len(self.state["positions"]), 3)
+
+    def test_funding_not_charged_twice_or_before_entry(self):
+        self.step()
+        cash = self.state["cash"]
+        self.market.rates = [(ms(NOW) - 1, 0.5), (ms(NOW) + 1000, 0.001)]
+        self.step(NOW + timedelta(hours=1))
+        self.step(NOW + timedelta(hours=2))
+        notional = sum(p["qty"] * 100 for p in self.state["positions"].values())
+        self.assertAlmostEqual(cash - self.state["cash"], notional * 0.001, places=6)
+
+    def test_wide_spread_postpones_rebalance(self):
+        self.market.half_spread = 0.01
+        trades, snap = self.step()
+        self.assertEqual(trades, [])
+        self.assertTrue(snap["notes"])
+        self.market.half_spread = 0.0
+        self.assertEqual(len(self.step(NOW + timedelta(hours=1))[0]), 3)
+
+    def test_missing_signal_keeps_positions(self):
+        self.step()
+        before = copy.deepcopy(self.state["positions"])
+        self.market.signals_down = True
+        trades, snap = self.step(NOW + timedelta(days=15))
+        self.assertEqual((trades, self.state["positions"]), ([], before))
+        self.assertTrue(snap["notes"])
+
+    def test_equity_reconciles(self):
+        self.step()
+        self.market.prices.update({s: 100 + 3 * i for i, s in enumerate(CONFIG["symbols"])})
+        self.market.growth["AAPL"] = 0.5
+        self.market.rates = [(ms(NOW) + 1000, 0.001)]
+        _, snap = self.step(NOW + timedelta(days=15))
+        s = self.state
+        expected = s["start_cash"] + s["realized"] + snap["unrealized"] - s["fees"] - s["funding"]
+        self.assertAlmostEqual(snap["equity"], expected, delta=0.011)
+
+
+class MainTest(unittest.TestCase):
+    def test_failed_quote_leaves_files_untouched(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = FakeMarket()
+            run.main(folder, NOW, source)
+            before = {p.name: p.read_text() for p in Path(folder).iterdir()}
+
+            def broken(symbol):
+                raise market.MarketError("断线")
+            source.quote = broken
+            with self.assertRaises(market.MarketError):
+                run.main(folder, NOW + timedelta(hours=1), source)
+            self.assertEqual(before, {p.name: p.read_text() for p in Path(folder).iterdir()})
+
+
+class CalendarTest(unittest.TestCase):
+    def test_unfinished_day_is_ignored(self):
+        self.assertEqual(market.last_complete_day(datetime(2026, 12, 22, 20, tzinfo=timezone.utc)), "2026-12-21")
+        self.assertEqual(market.last_complete_day(datetime(2026, 12, 22, 22, tzinfo=timezone.utc)), "2026-12-22")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,7 @@
+{
+  "start_cash": 10000,
+  "symbols": ["AAPL", "NVDA", "TSLA", "MSFT", "GOOGL", "SPY", "QQQ"],
+  "strategy": { "lookback_days": 126, "top_n": 3 },
+  "costs": { "taker_fee": 0.0005, "slippage": 0.0002 },
+  "limits": { "max_spread": 0.005, "max_quote_age_minutes": 10, "min_trade_usd": 20 }
+}
