@@ -1,4 +1,4 @@
-"""三条选股规则。回测（research/rules.py）和模拟账户（trader/compare.py）共用。
+"""四条选股规则。回测（research/rules.py）和模拟账户（trader/compare.py）共用。
 
 输入 closes：{股票: 升序收盘价}，只包含当时的纳指 100 成分股；返回按优先顺序排列的股票，最多 10 只。
 """
@@ -8,7 +8,9 @@ RULES = {
     "strong": ("追强", "半年涨幅最高的 10 只；半年下跌的不买"),
     "steady": ("求稳", "半年涨幅名次和低波动名次各占一半，综合最好的 10 只；半年下跌的不买"),
     "dip": ("买回调", "半年涨幅前 30% 的强势股里，RSI 最低的 10 只；半年下跌的不买；已持有的跌出前 20 名才卖"),
+    "hot": ("追热", "近 21 个交易日平均成交额最大的 10 只；买入后一直拿，每年 1 月换一次"),
 }
+YEARLY = {"hot"}  # 其余规则每月换一次
 KEEP = {"dip": 20}  # 已持有的股票只要还在这个名次以内就继续拿；没有写的规则按前 10 名
 
 
@@ -42,6 +44,11 @@ def percentile(values):
 def facts(closes):
     """每只股票的半年涨幅、波动率和 RSI；历史不足半年的跳过。"""
     return {s: {"change": change(p), "volatility": volatility(p), "rsi": rsi(p)} for s, p in closes.items() if len(p) > HALF_YEAR}
+
+
+def busiest(dollars):
+    """追热：成交额从大到小的前 10 只。"""
+    return sorted(dollars, key=lambda s: (-dollars[s], s))[:TOP]
 
 
 def choose(rule, table, held=()):

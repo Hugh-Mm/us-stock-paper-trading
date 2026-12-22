@@ -89,6 +89,19 @@ def daily_closes(symbol, start, end):
     return [(r[0], float(r[2])) for r in rows if start <= r[0] <= end]
 
 
+def dollar_volume(symbol, now, days=21):
+    """近 days 个交易日的平均成交额（美元）。"""
+    end = last_complete_day(now)
+    start = (datetime.fromisoformat(end) - timedelta(days=60)).date().isoformat()
+    code = f"us{symbol}.{EXCHANGE.get(symbol, 'OQ')}"
+    data = get_json(f"{TENCENT}?param={code},day,{start},{end},60,qfq").get("data")
+    entry = data.get(code, {}) if isinstance(data, dict) else {}
+    rows = [r for r in entry.get("qfqday") or entry.get("day") or [] if r[0] <= end][-days:]
+    if len(rows) < days:
+        raise MarketError(f"{symbol} 成交额数据不足")
+    return sum(float(r[2]) * float(r[5]) for r in rows) / len(rows)
+
+
 def recent_closes(symbol, now):
     end = last_complete_day(now)
     start = (datetime.fromisoformat(end) - timedelta(days=330)).date().isoformat()

@@ -1,4 +1,4 @@
-"""三条规则在历史纳指 100 成分股里的回测，写入 docs/data/rules.json。用法：python research/rules.py（先运行 indexes.py --download）"""
+"""四条规则在历史纳指 100 成分股里的回测，写入 docs/data/rules.json。用法：python research/rules.py（先运行 indexes.py --download）"""
 import json
 import sys
 
@@ -12,6 +12,7 @@ sys.path.insert(0, str(HERE.parent))
 from trader import rules  # noqa: E402
 
 COST = 0.0007
+MONTHLY = [k for k in rules.RULES if k not in rules.YEARLY]
 
 
 def run(r, p, funding=0.0):
@@ -22,8 +23,8 @@ def run(r, p, funding=0.0):
     inside, column = indexes.members("nasdaq100", days), {s: i for i, s in enumerate(names)}
     gaps = np.diff(pd.to_datetime(days).values).astype("timedelta64[D]").astype(int)
     first, values = int(np.searchsorted(days, "2011-02")), level.values
-    books = {k: np.zeros(len(names)) for k in [*rules.RULES, "equal"]}
-    curves, held = {k: [1.0] for k in books}, {k: {} for k in rules.RULES}
+    books = {k: np.zeros(len(names)) for k in [*MONTHLY, "equal"]}
+    curves, held = {k: [1.0] for k in books}, {k: {} for k in MONTHLY}
     for t in range(first, len(days) - 1):
         paid = dict.fromkeys(books, 0.0)
         if days[t][:7] != days[t - 1][:7]:
@@ -45,14 +46,34 @@ def run(r, p, funding=0.0):
     return {k: pd.Series(v[1:], days[first + 1:]) for k, v in curves.items()}, held
 
 
+def hot(r, p):
+    """追热：每年 1 月第一个交易日换成成交额最大的 10 只，中间一直拿。"""
+    money = pd.read_pickle(CACHE / "ohlc.pkl")["dollars"].astype(float).reindex(columns=list(r)).rolling(21).mean().values
+    p, days, names, moves = p.ffill(limit=3).notna().values, r.index, list(r), r.fillna(0).values
+    inside, w, out = indexes.members("nasdaq100", days), np.zeros(r.shape[1]), [1.0]
+    first = int(np.searchsorted(days, "2011-02"))
+    for t in range(first, len(days) - 1):
+        paid = 0.0
+        if t == first or days[t][:4] != days[t - 1][:4]:
+            best = rules.busiest({s: money[t - 1, i] for i, s in enumerate(names) if s in inside[t - 1] and p[t, i] and money[t - 1, i] > 0})
+            target = np.zeros(len(names))
+            target[[names.index(s) for s in best]] = 1 / rules.TOP
+            paid, w = COST * np.abs(target - w).sum(), target
+        gain = w @ moves[t + 1] - paid
+        out.append(out[-1] * (1 + gain))
+        w = w * (1 + moves[t + 1]) / (1 + gain)
+    return pd.Series(out[1:], days[first + 1:])
+
+
 def main():
     r, p = pd.read_pickle(CACHE / "indexes.pkl")
     curves, held = run(r, p)
+    curves["hot"] = hot(r, p)
     fund = pd.read_pickle(CACHE / "clean.pkl")[0]["returns"].QQQ
     curves["qqq"] = (1 + fund.reindex(curves["strong"].index).fillna(0)).cumprod()
-    mix = sum(curves[k].pct_change().fillna(curves[k].iloc[0] - 1) for k in rules.RULES) / 3
+    mix = sum(curves[k].pct_change().fillna(curves[k].iloc[0] - 1) for k in rules.RULES) / len(rules.RULES)
     curves["mix"] = (1 + mix).cumprod()
-    names = {**{k: v[0] for k, v in rules.RULES.items()}, "mix": "三条各占三分之一", "qqq": "持有 QQQ", "equal": "100 只等权持有"}
+    names = {**{k: v[0] for k, v in rules.RULES.items()}, "mix": "四条各占四分之一", "qqq": "持有 QQQ", "equal": "100 只等权持有"}
     base, rows = curves["qqq"], []
     ahead = lambda c, days: c.shift(-days) / c - 1
     for k, name in names.items():

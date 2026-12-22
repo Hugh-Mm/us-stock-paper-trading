@@ -32,6 +32,10 @@ class Fake:
         return out
 
 
+    def dollars(self, symbols, now):
+        return {s: 1000 - NAMES.index(s) for s in symbols}
+
+
 class RulesTest(unittest.TestCase):
     def table(self):
         return rules.facts({s: [c for _, c in rows] for s, rows in Fake().closes(NAMES, None).items()})
@@ -41,12 +45,12 @@ class RulesTest(unittest.TestCase):
 
     def test_no_rule_buys_falling_stocks(self):
         table = self.table()
-        for key in rules.RULES:
+        for key in ("strong", "steady", "dip"):
             chosen = rules.choose(key, table)
             self.assertEqual(len(chosen), 10)
             self.assertTrue(all(table[s]["change"] > 0 for s in chosen))
         falling = {s: {**x, "change": -0.1} for s, x in table.items()}
-        self.assertEqual([rules.choose(k, falling) for k in rules.RULES], [[], [], []])
+        self.assertEqual([rules.choose(k, falling) for k in ("strong", "steady", "dip")], [[], [], []])
 
     def test_dip_takes_lowest_rsi_among_top_thirty_percent(self):
         table = {s: {"change": i / 100 + 0.01, "volatility": 0.02, "rsi": 100 - i} for i, s in enumerate(NAMES)}
@@ -75,7 +79,7 @@ class CompareTest(unittest.TestCase):
         self.source.now = NOW + timedelta(**later)
         return compare.step(self.state, self.source.now, self.source)
 
-    def test_first_run_opens_four_accounts(self):
+    def test_first_run_opens_all_accounts(self):
         self.assertTrue(self.step())
         for key, book in self.state["books"].items():
             self.assertEqual(len(book["positions"]), 1 if key == "qqq" else 10)
@@ -98,6 +102,29 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(len(self.state["books"]["strong"]["trades"]), count)
         self.step(days=13)
         self.assertEqual(self.state["month"], "2027-01")
+
+    def test_hot_buys_most_traded_and_changes_once_a_year(self):
+        self.step()
+        self.assertEqual(sorted(self.state["books"]["hot"]["positions"]), sorted(NAMES[:10]))
+        self.step(days=13)  # 2027 年 1 月 4 日
+        self.assertEqual(self.state["books"]["hot"]["period"], "2027")
+        count = len(self.state["books"]["hot"]["trades"])
+        self.source.price[NAMES[0]] = 200.0
+        self.step(days=43)
+        self.assertEqual(len(self.state["books"]["hot"]["trades"]), count)
+
+    def test_new_rule_joins_running_comparison(self):
+        self.step()
+        before = json.dumps(self.state["books"]["strong"]["positions"])
+        del self.state["books"]["hot"]
+        for book in self.state["books"].values():
+            del book["period"]
+        self.state["history"] = [row[:-2] + row[-1:] for row in self.state["history"]]
+        self.step(hours=1)
+        self.assertEqual(json.dumps(self.state["books"]["strong"]["positions"]), before)
+        self.assertEqual(len(self.state["books"]["hot"]["positions"]), 10)
+        self.assertEqual({len(row) for row in self.state["history"]}, {6})
+        self.assertEqual(self.state["history"][0][-1], 10000)
 
     def test_split_does_not_change_equity(self):
         self.step()
