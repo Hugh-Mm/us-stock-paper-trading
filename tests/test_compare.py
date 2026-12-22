@@ -54,6 +54,14 @@ class RulesTest(unittest.TestCase):
         table[NAMES[0]]["rsi"] = 1  # RSI 最低但不够强势
         self.assertNotIn(NAMES[0], rules.choose("dip", table))
 
+    def test_dip_keeps_held_stock_until_rank_twenty(self):
+        table = {s: {"change": i / 100 + 0.01, "volatility": 0.02, "rsi": 100 - i} for i, s in enumerate(NAMES)}
+        ranked = NAMES[::-1]
+        self.assertIn(ranked[19], rules.choose("dip", table, {ranked[19]}))
+        self.assertNotIn(ranked[20], rules.choose("dip", table, {ranked[20]}))
+        self.assertEqual(len(rules.choose("dip", table, set(ranked[5:18]))), 10)
+        self.assertNotIn(ranked[12], rules.choose("strong", table, {ranked[12]}))
+
     def test_rsi(self):
         self.assertEqual(rules.rsi([float(i) for i in range(1, 60)]), 100)
         self.assertAlmostEqual(rules.rsi([10.0, 11.0] * 100), 50, delta=4)

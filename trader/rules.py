@@ -7,8 +7,9 @@ TOP, HALF_YEAR = 10, 126
 RULES = {
     "strong": ("追强", "半年涨幅最高的 10 只；半年下跌的不买"),
     "steady": ("求稳", "半年涨幅名次和低波动名次各占一半，综合最好的 10 只；半年下跌的不买"),
-    "dip": ("买回调", "半年涨幅前 30% 的强势股里，RSI 最低的 10 只；半年下跌的不买"),
+    "dip": ("买回调", "半年涨幅前 30% 的强势股里，RSI 最低的 10 只；半年下跌的不买；已持有的跌出前 20 名才卖"),
 }
+KEEP = {"dip": 20}  # 已持有的股票只要还在这个名次以内就继续拿；没有写的规则按前 10 名
 
 
 def change(prices):
@@ -43,7 +44,7 @@ def facts(closes):
     return {s: {"change": change(p), "volatility": volatility(p), "rsi": rsi(p)} for s, p in closes.items() if len(p) > HALF_YEAR}
 
 
-def choose(rule, table):
+def choose(rule, table, held=()):
     momentum = percentile({s: x["change"] for s, x in table.items()})
     rising = [s for s in table if table[s]["change"] > 0]
     if rule == "strong":
@@ -55,4 +56,6 @@ def choose(rule, table):
         score = {s: -table[s]["rsi"] for s in rising if momentum[s] > 0.7}
     else:
         raise ValueError(rule)
-    return sorted(score, key=lambda s: (-score[s], s))[:TOP]
+    ranked = sorted(score, key=lambda s: (-score[s], s))
+    stay = [s for s in ranked[:KEEP.get(rule, TOP)] if s in held][:TOP]
+    return stay + [s for s in ranked if s not in stay][:TOP - len(stay)]

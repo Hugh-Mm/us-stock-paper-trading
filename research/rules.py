@@ -31,7 +31,7 @@ def run(r, p, funding=0.0):
             closes = {s: [x for x in values[max(0, t - 260):t, column[s]] if x == x] for s in live}
             table = rules.facts(closes)
             for k in books:
-                chosen = live if k == "equal" else rules.choose(k, table)
+                chosen = live if k == "equal" else rules.choose(k, table, {names[i] for i in np.flatnonzero(books[k])})
                 target = np.zeros(len(names))
                 target[[column[s] for s in chosen]] = 1 / (len(live) if k == "equal" else rules.TOP)
                 paid[k] = 0.0 if k == "equal" else COST * np.abs(target - books[k]).sum()

@@ -138,7 +138,7 @@ def step(state, now, source):
     head = source.quotes([BENCHMARK])
     if BENCHMARK not in head or not session_open(head[BENCHMARK], now):
         return False
-    state["notes"] = []
+    state["notes"], state["rules"] = [], {k: list(v) for k, v in rules.RULES.items()}
     due = state["month"] != today[:7]
     members = source.members(today) if due else []
     quotes = source.quotes({*held, *members, BENCHMARK})
@@ -155,7 +155,7 @@ def step(state, now, source):
         else:
             state["picks"] = {}
             for key, book in state["books"].items():
-                chosen = [BENCHMARK] if key == "qqq" else rules.choose(key, table)
+                chosen = [BENCHMARK] if key == "qqq" else rules.choose(key, table, book["positions"])
                 if key == "qqq" and book["positions"]:
                     continue
                 book["trades"] = (book["trades"] + rebalance(book, chosen, 1 if key == "qqq" else rules.TOP, quotes, closes, now_ms))[-400:]
