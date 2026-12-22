@@ -60,7 +60,7 @@ td button { border: 0; padding: 0; text-align: left; color: var(--accent); borde
     <section class="card">
       <div class="bar"><h2>回测</h2><div class="chips" id="pools" role="group" aria-label="股票池"></div></div>
       <div class="scroll"><table id="test"></table></div>
-      <p class="muted" style="margin:10px 0 18px">2011 年起，已扣 0.07% 单边成本，多头每年扣 4% 资金费。前段为 2011–2018，后段为 2019 至今。</p>
+      <p class="muted" style="margin:10px 0 18px">2011 年起，已扣 0.07% 单边成本，多头每年扣 4% 资金费。前段为 2011–2018，后段为 2019 至今。只列 9 种做法里最优的一种和对照，全部结果见仓库的研究报告。</p>
       <h2>不同分数之后 20 个交易日的超额收益</h2>
       <div class="scroll"><table id="buckets"></table></div>
     </section>
@@ -111,7 +111,9 @@ Promise.all([get("signals"), get("score")]).then(([scan, test]) => {
   table("rules", ["看多加分", "看空扣分", "类别", "分值"], test.scores.flatMap(([group, list]) => list.map(([, bull, bear, points]) => [bull, bear, group, "±" + points])));
   choices("pools", [["OKX 美股", "okx"], ["2011 年大盘股", "large_2011"]], p => {
     const d = test.pools[p];
-    table("test", ["做法", "年化", "最大回撤", "夏普", "前段年化", "后段年化", "年换手"], d.rules.map(([n, a, dd, sh, e, l, t]) => [n, pct(a), pct(dd), sh.toFixed(2).replace("-", "−"), pct(e), pct(l), t.toFixed(0) + " 倍"]));
+    // 最优做法按 OKX 股票池的夏普选定，两个股票池都显示同一种，避免各挑各的
+    const best = test.pools.okx.rules.slice(1).reduce((a, b) => b[3] > a[3] ? b : a)[0];
+    table("test", ["做法", "年化", "最大回撤", "夏普", "前段年化", "后段年化", "年换手"], d.rules.filter((r, i) => i === 0 || r[0] === best).map(([n, a, dd, sh, e, l, t]) => [n, pct(a), pct(dd), sh.toFixed(2).replace("-", "−"), pct(e), pct(l), t.toFixed(0) + " 倍"]));
     table("buckets", ["分数", "次数", "2011–2018", "2019 至今"], d.buckets.map(([a, b, n, e, l]) => [`${signed(a)} 到 ${signed(b)}`, n.toLocaleString("en-US"), pct(e, 2), pct(l, 2)]));
   });
   $("app").hidden = false;

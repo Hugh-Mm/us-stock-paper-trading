@@ -1,6 +1,6 @@
 {
   "start_cash": 10000,
-  "leverage": 5,
+  "leverage": 2,
   "maintenance_margin": 0.0125,
   "symbols": ["AAPL", "NVDA", "TSLA", "MSFT", "GOOGL", "SPY", "QQQ"],
   "strategy": { "lookback_days": 126, "top_n": 3 },

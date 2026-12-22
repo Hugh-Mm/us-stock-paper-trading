@@ -72,7 +72,7 @@ summary { cursor: pointer; color: var(--ink-2); font-size: 13px; }
       <div class="legend" id="legend"></div>
       <div id="plot"></div>
       <details><summary>用表格查看（每天最后一次记录）</summary><div class="scroll"><table id="equityTable"></table></div></details>
-      <p class="muted" style="margin-top:10px">等权持有和 SPY 从同一时刻、同样本金开始，不计手续费和资金费。2026-12-22 晚本账户由 1 倍改为 5 倍，“同规则 1 倍”从当时的账户接着跑。</p>
+      <p class="muted" style="margin-top:10px">等权持有和 SPY 从同一时刻、同样本金开始，不计手续费和资金费。2026-12-22 晚本账户由 1 倍改为 5 倍，随后改为 2 倍；“同规则 1 倍”从最初的账户接着跑。</p>
     </section>
 
     <section class="card">
@@ -249,9 +249,10 @@ function showAccount(latest, state, history, trades) {
 function showBacktest(b) {
   $("backtest").hidden = false;
   table("backtestTable", ["方案", ...b.periods.flatMap(p => [`${p} 年化`, "最大回撤"])],
-    b.rows.map(r => [r.name, ...r.results.flatMap(x => [pct(x.annual, 1), pct(x.drawdown, 1)])]));
+    b.rows.slice(0, 3).map(r =>  // 只列最优方案和对照，其余见研究报告
+       [r.name, ...r.results.flatMap(x => [pct(x.annual, 1), pct(x.drawdown, 1)])]));
   $("backtestNote").textContent = `以下都是 1 倍杠杆。数据到 ${b.through}，已扣手续费和滑点，资金费按每年 ${(b.funding * 100).toFixed(0)}% 假设。`
-    + "这 7 只是今天回头看的赢家，所以全部数字都偏乐观；去掉 NVDA 和 TSLA 后，本策略并不比一直持有更好。";
+    + "这 7 只是今天回头看的赢家，所以全部数字都偏乐观；去掉 NVDA 和 TSLA 后，本策略并不比一直持有更好。这里只列最优方案和对照，全部结果见仓库的研究报告。";
 }
 
 Promise.all(["latest", "state", "equity", "trades", "backtest"].map(get)).then(([latest, state, history, trades, backtest]) => {
