@@ -2,7 +2,8 @@ name: 模拟盘
 
 on:
   schedule:
-    - cron: "17 * * * *"
+    # GitHub 繁忙时会跳过或推迟，排得密一些；漏掉的时段下一轮会用 K 线补查
+    - cron: "7,22,37,52 * * * *"
   workflow_dispatch:
   push:
     branches: [main]
@@ -33,5 +34,5 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add docs/data
           git commit -m "模拟盘更新 $(date -u '+%Y-%m-%d %H:%M') UTC"
-          git pull --rebase
-          git push
+          for i in 1 2 3; do git pull --rebase && git push && exit 0; sleep 5; done
+          exit 1

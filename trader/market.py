@@ -63,6 +63,15 @@ def funding(symbol, after_ms):
     return sorted((int(r["fundingTime"]), float(r["realizedRate"])) for r in rows if int(r["fundingTime"]) > after_ms)
 
 
+def lows(symbol, since_ms, now_ms):
+    """since_ms 之后开始的每根 K 线最低价，返回 {开始时间: 最低价}。间隔越长，K 线越粗，保证不漏时段。"""
+    for bar, minutes in (("1m", 1), ("5m", 5), ("1H", 60), ("4H", 240)):
+        if now_ms - since_ms < 290 * minutes * 60000:
+            break
+    rows = okx(f"/market/candles?instId={inst(symbol)}&bar={bar}&limit=300")
+    return {int(r[0]): float(r[3]) for r in rows if int(r[0]) >= since_ms}
+
+
 def last_complete_day(now):
     """最近一个可能已收盘的美东日期；16:30 之前不使用当天的日线。"""
     ny = now.astimezone(NEW_YORK)

@@ -1,13 +1,15 @@
-"""模拟账户记账：U 本位永续、1 倍、只做多。
+"""模拟账户记账：U 本位永续、全仓模式、只做多。
 
 权益 = 现金 + 未实现盈亏。买入不扣现金（合约保证金模式），手续费、资金费和已实现盈亏计入现金。
+权益跌到维持保证金以下时全部强平，剩余保证金视为全部损失。
 """
 import math
 
 
 def new_state(cash, now_ms):
     return {"start_cash": cash, "started": now_ms, "cash": cash, "positions": {}, "fees": 0.0,
-            "funding": 0.0, "realized": 0.0, "last_rebalance_month": None, "benchmark": None}
+            "funding": 0.0, "realized": 0.0, "last_rebalance_month": None, "benchmark": None,
+            "leverage": None, "checked": now_ms, "liquidated": None}
 
 
 def unrealized(state, mids):
@@ -62,11 +64,39 @@ def trade(state, symbol, delta, quote, costs, now_ms):
             "price": round(price, 4), "fee": round(fee, 4), "realized": round(realized, 4)}
 
 
+def liquidate(state, lows, config):
+    """lows 为 {股票: {时间: 最低价}}。按时间逐根检查，触发强平时返回强平记录，否则返回空列表。
+
+    假设同一根 K 线里各股票同时到最低价，结果略偏保守。
+    """
+    held = state["positions"]
+    times = sorted(set.intersection(*(set(lows[s]) for s in held))) if held else []
+    for ts in times:
+        prices = {s: lows[s][ts] for s in held}
+        value = sum(p["qty"] * prices[s] for s, p in held.items())
+        if equity(state, prices) > value * (config["maintenance_margin"] + config["costs"]["taker_fee"]):
+            continue
+        records = []
+        for symbol in sorted(held):
+            p = held[symbol]
+            gain = p["qty"] * (prices[symbol] - p["entry"])
+            state["realized"] += gain
+            state["cash"] += gain
+            records.append({"ts": ts, "symbol": symbol, "side": "liquidation", "qty": p["qty"],
+                            "price": prices[symbol], "fee": 0, "realized": round(gain, 4)})
+        state["fees"] += state["cash"]  # 剩余保证金归交易所
+        state["cash"], state["positions"], state["liquidated"] = 0.0, {}, ts
+        return records
+    return []
+
+
 def rebalance(state, weights, quotes, lots, config, now_ms):
-    """调到目标权重：先卖后买。预留成本，保证总持仓不超过权益（不加杠杆）。"""
+    """调到目标权重：先卖后买。weights 合计为杠杆倍数；预留成本，让实际杠杆不超过设定。"""
     costs = config["costs"]
     mids = {s: q["mid"] for s, q in quotes.items()}
-    budget = equity(state, mids) * (1 - 2 * (costs["taker_fee"] + costs["slippage"]))
+    total = max(0.0, equity(state, mids))
+    turnover = total * sum(weights.values()) + sum(p["qty"] * mids[s] for s, p in state["positions"].items())
+    budget = max(0.0, total - 1.5 * (costs["taker_fee"] + costs["slippage"]) * turnover)  # 按全部换仓的最大成本预留
     orders = []
     for symbol in sorted(set(weights) | set(state["positions"])):
         held = state["positions"].get(symbol, {}).get("qty", 0.0)

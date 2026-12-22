@@ -7,7 +7,8 @@ from pathlib import Path
 
 from trader import account, market, run, strategy
 
-CONFIG = json.loads((run.ROOT / "config.json").read_text("utf-8"))
+CONFIG = {**json.loads((run.ROOT / "config.json").read_text("utf-8")), "leverage": 1}
+FIVE = {**CONFIG, "leverage": 5}
 NOW = datetime(2026, 12, 22, 15, tzinfo=timezone.utc)
 
 
@@ -21,6 +22,10 @@ class FakeMarket:
         self.rates = []
         self.half_spread = 0.0
         self.signals_down = False
+        self.bars = {}
+
+    def lows(self, symbol, since_ms, now_ms):
+        return {t: self.prices[symbol] * k for t, k in self.bars.items() if t >= since_ms}
 
     def quote(self, symbol):
         p = self.prices[symbol]
@@ -156,7 +161,73 @@ class StepTest(unittest.TestCase):
         self.assertAlmostEqual(snap["equity"], expected, delta=0.011)
 
 
+class LeverageTest(unittest.TestCase):
+    def setUp(self):
+        self.market = FakeMarket()
+        self.state = account.new_state(10000, ms(NOW))
+        run.step(self.state, FIVE, NOW, self.market)
+
+    def step(self, minutes, config=FIVE):
+        now = NOW + timedelta(minutes=minutes)
+        self.market.now = now
+        return run.step(self.state, config, now, self.market)
+
+    def test_exposure_is_five_times_equity_at_most(self):
+        _, snap = self.step(1)
+        self.assertLessEqual(snap["exposure"], 5 * snap["equity"])
+        self.assertGreater(snap["exposure"], 4.9 * snap["equity"])
+
+    def test_loss_is_amplified(self):
+        self.market.prices = {s: 90.0 for s in self.market.prices}
+        self.assertAlmostEqual(self.step(1)[1]["equity"], 5000, delta=60)
+
+    def test_low_between_runs_liquidates_even_after_recovery(self):
+        self.market.bars = {ms(NOW) + 60000: 0.80}
+        trades, snap = self.step(15)
+        self.assertEqual({t["side"] for t in trades}, {"liquidation"})
+        self.assertEqual((snap["equity"], self.state["positions"]), (0, {}))
+        s = self.state
+        self.assertAlmostEqual(s["start_cash"] + s["realized"] - s["fees"] - s["funding"], 0, places=6)
+        self.market.bars = {}
+        self.assertEqual(self.step(60 * 24 * 40)[0], [])  # 爆仓后换月也不再交易
+
+    def test_low_above_threshold_or_before_entry_does_not_liquidate(self):
+        self.market.bars = {ms(NOW) - 60000: 0.5, ms(NOW) + 60000: 0.83}
+        self.assertEqual(self.step(15)[0], [])
+
+    def test_same_low_only_checked_once(self):
+        self.step(15)
+        self.market.bars = {ms(NOW) + 60000: 0.5}
+        self.assertEqual(self.step(30)[0], [])
+
+    def test_changing_leverage_trades_at_once(self):
+        trades, snap = self.step(1, CONFIG)
+        self.assertEqual({t["side"] for t in trades}, {"sell"})
+        self.assertLessEqual(snap["exposure"], snap["equity"])
+        self.assertEqual(self.step(2, CONFIG)[0], [])
+
+
 class MainTest(unittest.TestCase):
+    def test_upgrade_from_old_account_keeps_history_and_plain_account(self):
+        with tempfile.TemporaryDirectory() as name:
+            folder, source = Path(name), FakeMarket()
+            run.main(folder, NOW, source, CONFIG)
+            old = json.loads((folder / "state.json").read_text())
+            for key in ("leverage", "checked", "liquidated"):
+                del old[key]
+            (folder / "state.json").write_text(json.dumps(old))
+            (folder / "state_1x.json").unlink()
+            (folder / "equity.json").write_text(json.dumps([[ms(NOW), 9993.0, 10000, 10000]]))
+            source.now = NOW + timedelta(hours=1)
+            run.main(folder, source.now, source, FIVE)
+            source.now += timedelta(minutes=15)
+            run.main(folder, source.now, source, FIVE)
+            rows = json.loads((folder / "equity.json").read_text())
+            self.assertEqual((len(rows), rows[0][4]), (2, 9993.0))
+            plain = json.loads((folder / "state_1x.json").read_text())
+            self.assertEqual(plain["positions"], {k: {**v} for k, v in old["positions"].items()})
+            self.assertEqual(len(json.loads((folder / "trades.json").read_text())), 6)
+
     def test_failed_quote_leaves_files_untouched(self):
         with tempfile.TemporaryDirectory() as folder:
             source = FakeMarket()

@@ -1,4 +1,9 @@
-"""跑一轮模拟盘：取价 → 扣资金费 → 每月调仓 → 记录权益。由 GitHub Actions 每小时执行。"""
+"""跑一轮模拟盘：取价 → 扣资金费 → 检查强平 → 每月调仓 → 记录权益。由 GitHub Actions 每 15 分钟执行。
+
+主账户按 config.json 的 leverage；另有一个规则相同的 1 倍账户作对照（state_1x.json）。
+"""
+import copy
+import functools
 import json
 import os
 import sys
@@ -49,7 +54,7 @@ def signals(config, now, source):
 def step(state, config, now, source):
     """推进一轮，直接修改 state，返回 (成交列表, 页面快照)。"""
     now_ms = int(now.timestamp() * 1000)
-    notes, trades = [], []
+    notes = []
     symbols = sorted(set(config["symbols"]) | set(state["positions"]))
     quotes = {s: source.quote(s) for s in symbols}
     mids = {s: q["mid"] for s, q in quotes.items()}
@@ -60,6 +65,13 @@ def step(state, config, now, source):
     for symbol, position in state["positions"].items():
         account.apply_funding(state, symbol, source.funding(symbol, position["funded_to"]), mids[symbol])
 
+    held = list(state["positions"])
+    since = state.get("checked") or now_ms
+    trades = account.liquidate(state, {s: {**source.lows(s, since, now_ms), now_ms: quotes[s]["bid"]} for s in held}, config)
+    state["checked"] = now_ms
+    if trades:
+        notes.append("账户已爆仓，全部持仓被强平，不再交易。")
+
     scores, signal_date, closes = {}, None, {}
     try:
         scores, signal_date, closes = signals(config, now, source)
@@ -67,8 +79,11 @@ def step(state, config, now, source):
         notes.append(f"选股信号暂不可用，本轮不调仓：{exc}")
 
     month = now.astimezone(market.NEW_YORK).strftime("%Y-%m")
-    if scores and state["last_rebalance_month"] != month:
-        weights = strategy.target_weights(scores, config["strategy"]["top_n"])
+    leverage = config["leverage"]
+    # 旧状态没有 leverage 字段，当时是 1 倍；修改倍数后立即调仓
+    due = state["last_rebalance_month"] != month or (state.get("leverage") or 1) != leverage
+    if scores and due and not state.get("liquidated"):
+        weights = {s: w * leverage for s, w in strategy.target_weights(scores, config["strategy"]["top_n"]).items()}
         touched = sorted(set(weights) | set(state["positions"]))
         problems = [p for s in touched if (p := quote_problem(s, quotes[s], config["limits"], now_ms))]
         if problems:
@@ -76,7 +91,7 @@ def step(state, config, now, source):
         else:
             lots = {s: source.lot(s) for s in touched}
             trades = account.rebalance(state, weights, quotes, lots, config, now_ms)
-            state["last_rebalance_month"] = month
+            state["last_rebalance_month"], state["leverage"] = month, leverage
 
     base = state["benchmark"]
     cash = state["start_cash"]
@@ -85,7 +100,8 @@ def step(state, config, now, source):
     spy = cash * mids["SPY"] / base["SPY"] if "SPY" in base and "SPY" in mids else None
     snapshot = {
         "ts": now_ms, "equity": round(total, 2), "hold": round(hold, 2), "spy": spy and round(spy, 2),
-        "unrealized": round(account.unrealized(state, mids), 2), "signal_date": signal_date, "notes": notes,
+        "unrealized": round(account.unrealized(state, mids), 2), "liquidated": state.get("liquidated"),
+        "exposure": round(sum(p["qty"] * mids[s] for s, p in state["positions"].items()), 2), "signal_date": signal_date, "notes": notes,
         "market": [{"symbol": s, "price": round(mids[s], 2), "close": closes.get(s),
                     "momentum": scores.get(s), "qty": state["positions"].get(s, {}).get("qty", 0),
                     "entry": state["positions"].get(s, {}).get("entry")} for s in symbols],
@@ -93,25 +109,49 @@ def step(state, config, now, source):
     return trades, snapshot
 
 
-def main(data_dir=ROOT / "docs" / "data", now=None, source=market):
+class Cached:
+    """两个账户共用同一轮行情，每个请求只发一次。"""
+
+    def __init__(self, source):
+        for name in ("quote", "lot", "funding", "lows", "recent_closes"):
+            setattr(self, name, functools.lru_cache(None)(getattr(source, name)))
+
+
+def drop_room(state, snapshot, config):
+    """持仓一起再跌多少会强平；空仓时返回 None。"""
+    value = snapshot["exposure"]
+    if not value:
+        return None
+    rate = config["maintenance_margin"] + config["costs"]["taker_fee"]
+    return round(max(0.0, (snapshot["equity"] - value * rate) / (value * (1 - rate))), 4)
+
+
+def main(data_dir=ROOT / "docs" / "data", now=None, source=market, config=None):
     data_dir = Path(data_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
-    config = json.loads((ROOT / "config.json").read_text("utf-8"))
+    config = config or json.loads((ROOT / "config.json").read_text("utf-8"))
     now = now or datetime.now(timezone.utc)
+    source = Cached(source)
     state = load(data_dir / "state.json", None) or account.new_state(config["start_cash"], int(now.timestamp() * 1000))
-    history = load(data_dir / "equity.json", [])
+    # 对照账户从主账户还是 1 倍时的状态分出来，之前的历史两者相同
+    plain = load(data_dir / "state_1x.json", None) or copy.deepcopy(state)
+    history = [row if len(row) > 4 else [*row, row[1]] for row in load(data_dir / "equity.json", [])]
     log = load(data_dir / "trades.json", [])
 
     trades, snapshot = step(state, config, now, source)
-    history.append([snapshot["ts"], snapshot["equity"], snapshot["hold"], snapshot["spy"]])
-    snapshot["config"] = config
+    _, compare = step(plain, {**config, "leverage": 1}, now, source)
+    snapshot["plain"], snapshot["config"], snapshot["room"] = compare["equity"], config, drop_room(state, snapshot, config)
+    if history and history[-1][0] // 3600000 == snapshot["ts"] // 3600000:
+        history.pop()  # 每小时只留最后一条
+    history.append([snapshot["ts"], snapshot["equity"], snapshot["hold"], snapshot["spy"], compare["equity"]])
     # 全部算完才写文件：中途出错时账户保持上一轮的状态。state 最后写。
     save(data_dir / "trades.json", log + trades)
     save(data_dir / "equity.json", history)
     save(data_dir / "latest.json", snapshot)
+    save(data_dir / "state_1x.json", plain)
     save(data_dir / "state.json", state)
 
-    print(f"权益 {snapshot['equity']:.2f}，等权持有 {snapshot['hold']:.2f}，本轮成交 {len(trades)} 笔")
+    print(f"权益 {snapshot['equity']:.2f}（{config['leverage']} 倍），1 倍对照 {compare['equity']:.2f}，本轮成交 {len(trades)} 笔")
     for t in trades:
         print(f"  {t['side']} {t['symbol']} {t['qty']} @ {t['price']}")
     for note in snapshot["notes"]:
