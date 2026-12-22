@@ -1,0 +1,150 @@
+import json
+import tempfile
+import unittest
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from trader import compare, market, rules
+
+NOW = datetime(2026, 12, 22, 11, tzinfo=market.NEW_YORK)
+NAMES = [chr(65 + i // 26) + chr(65 + i % 26) for i in range(100)]
+
+
+class Fake:
+    """100 只股票，编号越大涨得越多；QQQ 不动。"""
+
+    def __init__(self):
+        self.now, self.price, self.past_factor, self.last_close, self.missing = NOW, {}, {}, {}, set()
+
+    def members(self, day):
+        return NAMES
+
+    def quotes(self, symbols):
+        stamp = self.now.strftime("%Y-%m-%d %H:%M:%S")
+        return {s: (self.price.get(s, 100.0), self.last_close.get(s, 100.0), stamp) for s in symbols if s not in self.missing}
+
+    def closes(self, symbols, now):
+        out = {}
+        for s in symbols:
+            rise = 0 if s == "QQQ" else (NAMES.index(s) - 30) / 200
+            rows = [100 / (1 + rise * (1 - i / 199)) * (1.01 if i % 2 else 1) for i in range(199)] + [100.0]
+            out[s] = [(f"2026-{i:03}", c * self.past_factor.get(s, 1)) for i, c in enumerate(rows)]
+        return out
+
+
+class RulesTest(unittest.TestCase):
+    def table(self):
+        return rules.facts({s: [c for _, c in rows] for s, rows in Fake().closes(NAMES, None).items()})
+
+    def test_strong_takes_biggest_gainers(self):
+        self.assertEqual(rules.choose("strong", self.table()), NAMES[:-11:-1])
+
+    def test_no_rule_buys_falling_stocks(self):
+        table = self.table()
+        for key in rules.RULES:
+            chosen = rules.choose(key, table)
+            self.assertEqual(len(chosen), 10)
+            self.assertTrue(all(table[s]["change"] > 0 for s in chosen))
+        falling = {s: {**x, "change": -0.1} for s, x in table.items()}
+        self.assertEqual([rules.choose(k, falling) for k in rules.RULES], [[], [], []])
+
+    def test_dip_takes_lowest_rsi_among_top_thirty_percent(self):
+        table = {s: {"change": i / 100 + 0.01, "volatility": 0.02, "rsi": 100 - i} for i, s in enumerate(NAMES)}
+        self.assertEqual(rules.choose("dip", table), NAMES[:-11:-1])
+        table[NAMES[0]]["rsi"] = 1  # RSI 最低但不够强势
+        self.assertNotIn(NAMES[0], rules.choose("dip", table))
+
+    def test_rsi(self):
+        self.assertEqual(rules.rsi([float(i) for i in range(1, 60)]), 100)
+        self.assertAlmostEqual(rules.rsi([10.0, 11.0] * 100), 50, delta=4)
+
+
+class CompareTest(unittest.TestCase):
+    def setUp(self):
+        self.source, self.state = Fake(), compare.new_state()
+
+    def step(self, **later):
+        self.source.now = NOW + timedelta(**later)
+        return compare.step(self.state, self.source.now, self.source)
+
+    def test_first_run_opens_four_accounts(self):
+        self.assertTrue(self.step())
+        for key, book in self.state["books"].items():
+            self.assertEqual(len(book["positions"]), 1 if key == "qqq" else 10)
+            self.assertAlmostEqual(book["equity"], 9993, delta=0.2)
+            self.assertGreaterEqual(book["cash"], 0)
+
+    def test_closed_market_changes_nothing(self):
+        before = json.dumps(self.state)
+        self.assertFalse(self.step(hours=8))
+        self.assertFalse(self.step(days=4))  # 周六
+        self.source.now = NOW - timedelta(days=1)  # 报价停在昨天，等于今天休市
+        self.assertFalse(compare.step(self.state, NOW, self.source))
+        self.assertEqual(before, json.dumps(self.state))
+
+    def test_no_trades_until_next_month(self):
+        self.step()
+        count = len(self.state["books"]["strong"]["trades"])
+        self.step(hours=1)
+        self.step(days=1)
+        self.assertEqual(len(self.state["books"]["strong"]["trades"]), count)
+        self.step(days=13)
+        self.assertEqual(self.state["month"], "2027-01")
+
+    def test_split_does_not_change_equity(self):
+        self.step()
+        name = NAMES[-1]
+        before = self.state["books"]["strong"]["equity"]
+        self.source.price[name], self.source.last_close[name] = 10.0, 10.0  # 1 拆 10，复权价还没更新
+        self.step(days=1)
+        self.assertAlmostEqual(self.state["books"]["strong"]["equity"], before, places=1)
+        self.source.past_factor[name] = 0.1  # 第二天复权价更新，不能重复修正
+        self.step(days=2)
+        self.assertAlmostEqual(self.state["books"]["strong"]["equity"], before, places=1)
+
+    def test_dividend_is_reinvested(self):
+        self.step()
+        name = NAMES[-1]
+        before = self.state["books"]["strong"]["positions"][name]["qty"]
+        self.source.past_factor[name] = 0.98
+        self.step(days=1)
+        self.assertAlmostEqual(self.state["books"]["strong"]["positions"][name]["qty"], before / 0.98)
+
+    def test_missing_data_postpones_and_missing_quote_keeps_value(self):
+        self.source.missing = set(NAMES[:20])
+        self.assertFalse(self.step())
+        self.assertIsNone(self.state["month"])
+        self.source.missing = set()
+        self.step(hours=1)
+        self.source.missing = {NAMES[-1]}
+        self.step(hours=2)
+        self.assertAlmostEqual(self.state["books"]["strong"]["equity"], 9993, delta=0.2)
+        self.assertTrue(self.state["notes"])
+
+    def test_failure_keeps_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "compare.json"
+            compare.main(path, NOW, self.source)
+            before = path.read_text()
+
+            def broken(symbols):
+                raise market.MarketError("断线")
+            self.source.quotes = broken
+            with self.assertRaises(market.MarketError):
+                compare.main(path, NOW + timedelta(hours=1), self.source)
+            self.assertEqual(before, path.read_text())
+
+
+class MembersTest(unittest.TestCase):
+    def test_changes_apply_from_their_date(self):
+        text = "---\nyear: 2026\ntickers_on_Jan_1:\n" + "".join(f"  - {s}\n" for s in NAMES) + (
+            "changes:\n  # 注释\n  \"2026-06-01\":\n    difference:\n      - AA\n    union:\n      - ON  # 安森美\n")
+        self.assertIn("AA", compare.parse_members(text, "2026-05-31"))
+        later = compare.parse_members(text, "2026-06-01")
+        self.assertTrue("ON" in later and "AA" not in later)
+        with self.assertRaises(ValueError):
+            compare.parse_members("tickers_on_Jan_1:\n  - AA\n", "2026-06-01")
+
+
+if __name__ == "__main__":
+    unittest.main()

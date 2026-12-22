@@ -27,12 +27,20 @@ jobs:
       - name: 测试
         run: python -m unittest -v
       - name: 跑一轮
-        run: python -m trader.run
+        id: round
+        run: |
+          # 两个程序互不影响，一个失败时另一个照常运行和保存
+          failed=0
+          python -m trader.run || failed=1
+          python -m trader.compare || failed=1
+          exit $failed
       - name: 保存结果
+        if: ${{ !cancelled() && steps.round.outcome != 'skipped' }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add docs/data
+          git diff --cached --quiet && exit 0
           git commit -m "模拟盘更新 $(date -u '+%Y-%m-%d %H:%M') UTC"
           for i in 1 2 3; do git pull --rebase && git push && exit 0; sleep 5; done
           exit 1

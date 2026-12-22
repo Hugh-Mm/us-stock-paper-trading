@@ -1,0 +1,58 @@
+"""三条选股规则。回测（research/rules.py）和模拟账户（trader/compare.py）共用。
+
+输入 closes：{股票: 升序收盘价}，只包含当时的纳指 100 成分股；返回按优先顺序排列的股票，最多 10 只。
+"""
+
+TOP, HALF_YEAR = 10, 126
+RULES = {
+    "strong": ("追强", "半年涨幅最高的 10 只；半年下跌的不买"),
+    "steady": ("求稳", "半年涨幅名次和低波动名次各占一半，综合最好的 10 只；半年下跌的不买"),
+    "dip": ("买回调", "半年涨幅前 30% 的强势股里，RSI 最低的 10 只；半年下跌的不买"),
+}
+
+
+def change(prices):
+    return prices[-1] / prices[-1 - HALF_YEAR] - 1
+
+
+def volatility(prices):
+    moves = [b / a - 1 for a, b in zip(prices[-HALF_YEAR - 1:], prices[-HALF_YEAR:])]
+    mean = sum(moves) / len(moves)
+    return (sum((m - mean) ** 2 for m in moves) / (len(moves) - 1)) ** 0.5
+
+
+def rsi(prices, n=14):
+    """Wilder RSI，用最近约一年的数据平滑。"""
+    prices = prices[-250:]
+    steps = [b - a for a, b in zip(prices, prices[1:])]
+    up = sum(max(s, 0) for s in steps[:n]) / n
+    down = sum(max(-s, 0) for s in steps[:n]) / n
+    for s in steps[n:]:
+        up, down = (up * (n - 1) + max(s, 0)) / n, (down * (n - 1) + max(-s, 0)) / n
+    return 100 - 100 / (1 + up / down) if down else 100.0
+
+
+def percentile(values):
+    """名次换算成 0～1，数值越大名次越高。"""
+    order = sorted(values, key=lambda s: (values[s], s))
+    return {s: (i + 1) / len(order) for i, s in enumerate(order)}
+
+
+def facts(closes):
+    """每只股票的半年涨幅、波动率和 RSI；历史不足半年的跳过。"""
+    return {s: {"change": change(p), "volatility": volatility(p), "rsi": rsi(p)} for s, p in closes.items() if len(p) > HALF_YEAR}
+
+
+def choose(rule, table):
+    momentum = percentile({s: x["change"] for s, x in table.items()})
+    rising = [s for s in table if table[s]["change"] > 0]
+    if rule == "strong":
+        score = {s: table[s]["change"] for s in rising}
+    elif rule == "steady":
+        calm = percentile({s: -x["volatility"] for s, x in table.items()})
+        score = {s: momentum[s] + calm[s] for s in rising}
+    elif rule == "dip":
+        score = {s: -table[s]["rsi"] for s in rising if momentum[s] > 0.7}
+    else:
+        raise ValueError(rule)
+    return sorted(score, key=lambda s: (-score[s], s))[:TOP]

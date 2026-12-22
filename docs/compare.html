@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>三条规则对比</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --page: #f6f6f5; --surface: #ffffff; --ink: #191919; --ink-2: #666666; --line: #e4e4e2;
+  --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --warn: #fbb315;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --page: #101010; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c; --line: #303030;
+    --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink);
+  font: 15px/1.55 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; }
+main { max-width: 960px; margin: 0 auto; padding: 28px 16px 56px; }
+h1 { font-size: 22px; margin: 0; }
+h2 { font-size: 16px; margin: 0 0 12px; }
+p { margin: 0; }
+a { color: var(--s1); }
+.muted { color: var(--ink-2); font-size: 13px; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 18px; margin-top: 16px; }
+.hero { font-size: 40px; font-weight: 650; line-height: 1.2; margin: 2px 0 4px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 14px; margin-top: 18px;
+  border-top: 1px solid var(--line); padding-top: 14px; }
+.tiles b { display: block; font-size: 18px; font-weight: 600; }
+.note { border-left: 4px solid var(--warn); }
+.head { display: flex; flex-wrap: wrap; gap: 8px 16px; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+.head h2 { margin: 0; }
+.ranges button { font: inherit; font-size: 13px; color: var(--ink-2); background: none; border: 1px solid transparent;
+  border-radius: 6px; padding: 3px 10px; cursor: pointer; }
+.ranges button[aria-pressed=true] { color: var(--ink); border-color: var(--line); background: var(--page); }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 13px; color: var(--ink-2); }
+.key { display: inline-block; width: 16px; height: 2px; border-radius: 1px; vertical-align: middle; margin-right: 6px; }
+#plot { position: relative; margin-top: 8px; }
+#plot svg { display: block; width: 100%; height: 280px; touch-action: pan-y; }
+#plot svg:focus-visible { outline: 2px solid var(--s1); outline-offset: 2px; }
+#plot text { fill: var(--ink-2); font-size: 12px; }
+#tip { position: absolute; top: 4px; pointer-events: none; background: var(--surface); border: 1px solid var(--line);
+  border-radius: 8px; padding: 8px 10px; font-size: 13px; white-space: nowrap; box-shadow: 0 4px 14px rgb(0 0 0 / .12); }
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { padding: 8px 10px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--line); }
+th { font-size: 13px; font-weight: 500; color: var(--ink-2); }
+th:first-child, td:first-child { text-align: left; padding-left: 0; }
+tr:last-child td { border-bottom: 0; }
+details { margin-top: 10px; }
+summary { cursor: pointer; color: var(--ink-2); font-size: 13px; }
+td.wrap { white-space: normal; min-width: 210px; }
+ol { margin: 0; padding-left: 20px; }
+li + li { margin-top: 6px; }
+</style>
+</head>
+<body>
+<main>
+  <p class="muted"><a href="./">← 模拟盘</a></p>
+  <h1>三条选股规则对比</h1>
+  <p class="muted" id="updated">正在读取…</p>
+  <section class="card note" id="notes" hidden></section>
+  <div id="live" hidden>
+    <section class="card">
+      <h2>实时成绩</h2>
+      <div class="scroll"><table id="score"></table></div>
+      <p class="muted" id="judge" style="margin-top:10px"></p>
+    </section>
+    <section class="card">
+      <div class="head"><h2>权益曲线</h2><div class="ranges" id="ranges" role="group" aria-label="时间范围"></div></div>
+      <div class="legend" id="legend"></div>
+      <div id="plot"></div>
+      <details><summary>用表格查看（每天最后一次记录）</summary><div class="scroll"><table id="daily"></table></div></details>
+    </section>
+    <section class="card">
+      <div class="head"><h2>当前持仓</h2><div class="ranges" id="books" role="group" aria-label="规则"></div></div>
+      <p class="muted" id="rule" style="margin-bottom:8px"></p>
+      <div class="scroll"><table id="holdings"></table></div>
+    </section>
+  </div>
+  <section class="card">
+    <h2>比较办法（开始前定好，中途不改）</h2>
+    <ol>
+      <li>三个账户同时起步，各 1 万美元、1 倍、10 只股票，都从当时的纳指 100 成分股里选。</li>
+      <li>每月第一个交易日调仓一次，按真实美股价格成交，单边成本 0.07%；拆股自动修正，分红视为再投资。</li>
+      <li>对照是同时买入并一直持有 QQQ。先看收益有没有超过它，再看最大回撤。</li>
+      <li>满 6 个月看一次，满 12 个月下结论。落后 QQQ 超过 15 个百分点，或回撤超过历史最大值的规则淘汰。</li>
+    </ol>
+  </section>
+  <section class="card" id="past" hidden>
+    <h2>历史回测（不是模拟盘成绩）</h2>
+    <div class="scroll"><table id="history"></table></div>
+    <p class="muted" id="pastNote" style="margin-top:10px"></p>
+  </section>
+</main>
+<script src="chart.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const usd = (v, d = 2) => (v < 0 ? "−$" : "$") + Math.abs(v).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+const pct = (v, d = 2) => { const r = +(v * 100).toFixed(d); return (r > 0 ? "+" : r < 0 ? "−" : "") + Math.abs(r).toFixed(d) + "%"; };
+const time = (ts, opts) => new Date(ts).toLocaleString("zh-CN", { hour12: false, timeZone: "Asia/Shanghai", ...opts });
+const minute = ts => time(ts, { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+const day = ts => time(ts, { year: "numeric", month: "2-digit", day: "2-digit" });
+const get = n => fetch(`data/${n}.json?t=${Date.now()}`).then(r => r.ok ? r.json() : null).catch(() => null);
+function el(tag, text, attrs = {}) {
+  const node = document.createElement(tag);
+  if (text != null) node.textContent = text;
+  for (const k in attrs) node.setAttribute(k, attrs[k]);
+  return node;
+}
+function table(id, heads, rows, wrap = -1) {
+  const head = el("tr"), top = el("thead"), body = el("tbody");
+  heads.forEach(h => head.append(el("th", h, { scope: "col" }))); top.append(head);
+  rows.forEach(r => { const tr = el("tr"); r.forEach((c, i) => tr.append(el("td", c, i === wrap ? { class: "wrap" } : {}))); body.append(tr); });
+  if (!rows.length) { const tr = el("tr"); tr.append(el("td", "暂无", { colspan: heads.length })); body.append(tr); }
+  $(id).replaceChildren(top, body);
+}
+function choices(id, options, pick) {
+  const buttons = options.map(([name, value], i) => {
+    const b = el("button", name, { type: "button", "aria-pressed": i === 0 });
+    b.onclick = () => { buttons.forEach(o => o.setAttribute("aria-pressed", o === b)); pick(value); };
+    return b; });
+  $(id).replaceChildren(...buttons);
+  pick(options[0][1]);
+}
+function showLive(s) {
+  const keys = Object.keys(s.books), name = k => k === "qqq" ? "持有 QQQ（对照）" : s.rules[k][0], start = s.start_cash;
+  const series = keys.map((k, i) => [name(k), `--s${i + 1}`, i + 1]);
+  $("live").hidden = false;
+  $("updated").textContent = `更新于 ${minute(s.ts)}（北京时间）· 只在美股交易时间更新 · ${day(s.started)} 开始`;
+  if (s.notes.length) { $("notes").hidden = false; $("notes").replaceChildren(...s.notes.map(n => el("p", "⚠ " + n))); }
+  const base = s.books.qqq.equity;
+  table("score", ["账户", "权益", "收益", "比 QQQ", "最大回撤"], keys.map((k, i) => {
+    let peak = start, drop = 0;
+    for (const row of s.history) { peak = Math.max(peak, row[i + 1]); drop = Math.min(drop, row[i + 1] / peak - 1); }
+    const e = s.books[k].equity;
+    return [name(k), usd(e), pct(e / start - 1), k === "qqq" ? "–" : pct((e - base) / start), pct(drop)]; }));
+  const days = Math.floor((s.ts - s.started) / 864e5);
+  $("judge").textContent = days < 180 ? `已运行 ${days} 天。不满 6 个月，差距多半是运气，先不要下结论。` : days < 365 ? `已运行 ${days} 天，可以初步比较，满 12 个月再下结论。` : `已运行 ${days} 天，可以按下面的办法下结论。`;
+  $("legend").replaceChildren(...series.map(([n, c]) => { const x = el("span"); x.append(el("span", null, { class: "key", style: `background:var(${c})` }), n); return x; }));
+  let range = 0, width = innerWidth;
+  const redraw = () => draw($("plot"), range ? s.history.filter(p => p[0] >= s.ts - range * 864e5) : s.history, series);
+  choices("ranges", [["全部", 0], ["30 天", 30], ["7 天", 7]], d => { range = d; redraw(); });
+  addEventListener("resize", () => { if (innerWidth !== width) { width = innerWidth; redraw(); } });
+  const daily = new Map(s.history.map(p => [day(p[0]), p]));
+  table("daily", ["日期", ...keys.map(name)], [...daily].reverse().map(([d, p]) => [d, ...p.slice(1).map(v => usd(v))]));
+  choices("books", keys.map(k => [k === "qqq" ? "QQQ" : name(k), k]), k => {
+    const facts = Object.fromEntries((s.picks[k] || []).map(x => [x[0], x])), book = s.books[k];
+    $("rule").textContent = k === "qqq" ? "开始时买入，之后不动。" : `${s.rules[k][1]}。右边三列是选股时（${s.signal} 收盘）的数值。`;
+    table("holdings", ["股票", "现价", "市值", "浮动盈亏", "半年涨幅", "年化波动", "RSI"], Object.entries(book.positions)
+      .sort((a, b) => b[1].qty * b[1].last - a[1].qty * a[1].last)
+      .map(([n, p]) => [n, usd(p.last), usd(p.qty * p.last), pct(p.last / p.entry - 1), ...(facts[n] ? [pct(facts[n][1], 0), (facts[n][2] * 100).toFixed(0) + "%", facts[n][3].toFixed(0)] : ["–", "–", "–"])]));
+  });
+}
+Promise.all([get("compare"), get("rules")]).then(([s, past]) => {
+  if (s && s.ts) showLive(s); else $("updated").textContent = "还没有开始，美股开盘后第一次运行时建仓。";
+  if (past) {
+    $("past").hidden = false;
+    table("history", ["方案", "年化", "最大回撤", "夏普", "最差一年", "一年跑赢 QQQ 的概率"], past.rows.map(r => [r[0], pct(r[1], 1), pct(r[2], 1), r[3].toFixed(2), pct(r[6], 0), r[0] === "持有 QQQ" ? "–" : (r[8] * 100).toFixed(0) + "%"]));
+    $("pastNote").textContent = `2011 年 2 月至 ${past.through}，每个月只用当时的纳指 100 成分股，已扣交易成本。少数后来被收购的公司没有行情，结果略偏乐观。`;
+  }
+});
+</script>
+</body>
+</html>
