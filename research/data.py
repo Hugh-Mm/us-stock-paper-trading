@@ -102,6 +102,11 @@ def main():
     parts = {s: p for s in UNIVERSE["code"] if (p := clean(s, calendar)) is not None}
     tables = {k: pd.DataFrame({s: p[k] for s, p in parts.items()}).reindex(calendar)
               for k in ("returns", "intraday", "price", "dollars")}
+    # 数据源有两天（2012-06-29、2014-07-16）几乎全部缺失：沿用前一天价格，收益会计入下一天，避免误判为不可交易
+    count = tables["price"].notna().sum(axis=1)
+    missing = count < count.rolling(20).median() * 0.5
+    for k in ("price", "dollars"):
+        tables[k] = tables[k].where(~missing, tables[k].ffill(limit=3))
     start = {s: tables["price"][s].first_valid_index() for s in parts}
     pools = {"okx": [s for s in UNIVERSE["okx"] if s in parts],
              "large_2011": [s for s in UNIVERSE["large_2011"] if s in parts and start[s] < "2011-02-01"]}
