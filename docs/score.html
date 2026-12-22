@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>股票评分</title>
+<style>
+:root { color-scheme: light dark; --page: #f6f6f5; --surface: #ffffff; --ink: #191919; --ink-2: #666666; --line: #e4e4e2; --accent: #2370cd; --on-accent: #ffffff; --warn: #fbb315; }
+@media (prefers-color-scheme: dark) {
+  :root { --page: #101010; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c; --line: #303030; --accent: #84b9f3; --on-accent: #101010; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink);
+  font: 15px/1.55 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; }
+main { max-width: 960px; margin: 0 auto; padding: 28px 16px 56px; }
+h1 { font-size: 22px; margin: 0; }
+h2 { font-size: 16px; margin: 0 0 10px; }
+p { margin: 0; }
+a { color: var(--accent); }
+.muted { color: var(--ink-2); font-size: 13px; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 18px; margin-top: 16px; }
+.note { border-left: 4px solid var(--warn); }
+.group { display: grid; grid-template-columns: 76px 1fr; gap: 4px 10px; padding: 9px 0; border-top: 1px solid var(--line); }
+.group:first-of-type { border-top: 0; }
+.group > span { color: var(--ink-2); font-size: 13px; padding-top: 6px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+button { font: inherit; font-size: 14px; color: var(--ink); background: none; border: 1px solid var(--line); border-radius: 16px; padding: 4px 12px; cursor: pointer; }
+button[aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.bar h2 { margin: 0; }
+.verdict { font-size: 18px; font-weight: 600; margin-bottom: 4px; }
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { padding: 8px 10px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--line); }
+th { font-size: 13px; font-weight: 500; color: var(--ink-2); }
+th:first-child, td:first-child { text-align: left; padding-left: 0; }
+td.wrap { white-space: normal; min-width: 200px; }
+tr:last-child td { border-bottom: 0; }
+td.reason { white-space: normal; min-width: 230px; text-align: left; color: var(--ink-2); font-size: 13px; }
+td button { border: 0; padding: 0; text-align: left; color: var(--accent); border-radius: 2px; }
+</style>
+</head>
+<body>
+<main>
+  <p class="muted"><a href="./">← 模拟盘</a> · <a href="combos.html">指标组合</a></p>
+  <h1>股票评分</h1>
+  <p class="muted" id="when">正在读取…</p>
+  <div id="app" hidden>
+    <section class="card note"><p>每只股票 −100 到 +100 分。回测显示：<strong>高分只做多有参考价值，低分不要做空</strong>。而且只在 OKX 热门股里有效，在 2011 年的大盘股里无效。</p></section>
+    <section class="card">
+      <div class="bar"><h2 id="listTitle"></h2><div class="chips" id="views" role="group" aria-label="名单"></div></div>
+      <div class="scroll"><table id="list"></table></div>
+    </section>
+    <section class="card">
+      <h2>评分标准</h2>
+      <p class="muted" style="margin-bottom:8px">符合看多条件加分，符合看空条件扣同样的分，都不符合计 0 分。</p>
+      <div class="scroll"><table id="rules"></table></div>
+    </section>
+    <section class="card">
+      <div class="bar"><h2>回测</h2><div class="chips" id="pools" role="group" aria-label="股票池"></div></div>
+      <div class="scroll"><table id="test"></table></div>
+      <p class="muted" style="margin:10px 0 18px">2011 年起，已扣 0.07% 单边成本，多头每年扣 4% 资金费。前段为 2011–2018，后段为 2019 至今。</p>
+      <h2>不同分数之后 20 个交易日的超额收益</h2>
+      <div class="scroll"><table id="buckets"></table></div>
+    </section>
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const pct = (v, d = 1) => { const r = +(v * 100).toFixed(d); return (r > 0 ? "+" : r < 0 ? "−" : "") + Math.abs(r).toFixed(d) + "%"; };
+const signed = v => (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v);
+const usd = v => "$" + v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const get = n => fetch(`data/${n}.json?t=${Date.now()}`).then(r => r.ok ? r.json() : null);
+function el(tag, text, attrs = {}) {
+  const node = document.createElement(tag);
+  if (text != null) node.textContent = text;
+  for (const k in attrs) node.setAttribute(k, attrs[k]);
+  return node;
+}
+function table(id, heads, rows, empty = "暂无", left = -1) {
+  const head = el("tr"), top = el("thead"), body = el("tbody");
+  heads.forEach((h, i) => head.append(el("th", h, { scope: "col", ...(i === left ? { style: "text-align:left" } : {}) }))); top.append(head);
+  rows.forEach(r => { const tr = el("tr"); r.forEach((c, i) => tr.append(el("td", c, i === left ? { class: "reason" } : {}))); body.append(tr); });
+  if (!rows.length) { const tr = el("tr"); tr.append(el("td", empty, { colspan: heads.length, class: "wrap" })); body.append(tr); }
+  $(id).replaceChildren(top, body);
+}
+function choices(id, options, pick) {
+  options.forEach(([name, value], i) => {
+    const b = el("button", name, { type: "button", "aria-pressed": i === 0 });
+    b.onclick = () => { for (const o of $(id).children) o.setAttribute("aria-pressed", o === b); pick(value); };
+    $(id).append(b);
+  });
+  pick(options[0][1]);
+}
+Promise.all([get("signals"), get("score")]).then(([scan, test]) => {
+  if (!scan || !test) throw 0;
+  const items = Object.fromEntries(test.scores.flatMap(g => g[1]).map(([k, bull, bear, points]) => [k, { bull, bear, points }]));
+  const word = (k, side) => side > 0 ? items[k].bull : items[k].bear;
+  const reason = s => Object.entries(s.parts).sort((a, b) => items[b[0]].points - items[a[0]].points).map(([k, v]) => `${signed(v * items[k].points)} ${word(k, v)}`).join("；") || "–";
+  const ranked = [...scan.stocks].sort((a, b) => b.score - a.score || a.s.localeCompare(b.s));
+  $("when").textContent = `按 ${scan.date} 美股收盘评分 · 共 ${ranked.length} 只 OKX 可交易美股 · 工作日收盘后更新`;
+  const high = ranked.filter(s => s.score >= 40), low = ranked.filter(s => s.score <= -40).reverse();
+  const live = ["AAPL", "NVDA", "TSLA", "MSFT", "GOOGL"];
+  const views = { high: [`+40 分以上：${high.length} 只`, high], low: [`−40 分以下：${low.length} 只（回测不支持做空）`, low],
+    live: ["模拟盘里的个股", ranked.filter(s => live.includes(s.s))], all: [`全部 ${ranked.length} 只`, ranked] };
+  choices("views", [["高分", "high"], ["低分", "low"], ["模拟盘", "live"], ["全部", "all"]], v => {
+    $("listTitle").textContent = views[v][0];
+    table("list", ["股票", "得分", "收盘价", "当日涨跌", "板块", "得分理由"], views[v][1].map(s => [s.s, signed(s.score), usd(s.price), pct(s.day), s.sector, reason(s)]), "今天没有。", 5);
+  });
+  table("rules", ["看多加分", "看空扣分", "类别", "分值"], test.scores.flatMap(([group, list]) => list.map(([, bull, bear, points]) => [bull, bear, group, "±" + points])));
+  choices("pools", [["OKX 美股", "okx"], ["2011 年大盘股", "large_2011"]], p => {
+    const d = test.pools[p];
+    table("test", ["做法", "年化", "最大回撤", "夏普", "前段年化", "后段年化", "年换手"], d.rules.map(([n, a, dd, sh, e, l, t]) => [n, pct(a), pct(dd), sh.toFixed(2).replace("-", "−"), pct(e), pct(l), t.toFixed(0) + " 倍"]));
+    table("buckets", ["分数", "次数", "2011–2018", "2019 至今"], d.buckets.map(([a, b, n, e, l]) => [`${signed(a)} 到 ${signed(b)}`, n.toLocaleString("en-US"), pct(e, 2), pct(l, 2)]));
+  });
+  $("app").hidden = false;
+}).catch(() => { $("when").textContent = "数据读取失败，请稍后刷新。"; });
+</script>
+</body>
+</html>

@@ -81,3 +81,50 @@ def compute(close, gap, dollars, vix, eligible):
         "gapup": recent((gap >= 0.03) & (dollars > 2 * usual)), "gapdown": recent((gap <= -0.03) & (dollars > 2 * usual)),
         "hot": peers.ge(top, axis=0), "cold": peers.le(bottom, axis=0),
     }
+
+
+# 评分标准：每项 (键, 看多条件, 看空条件, 分值)，看多加分、看空扣同样的分，合计 −100 到 +100
+SCORES = [
+    ("均线", [("above", "在 200 日线上方", "在 200 日线下方", 10), ("align", "均线多头排列", "均线空头排列", 10),
+             ("cross", "20/50 日线金叉（5 日内）", "20/50 日线死叉（5 日内）", 5), ("macd", "MACD 金叉（3 日内）", "MACD 死叉（3 日内）", 5)]),
+    ("成交量", [("volume", "放量上涨", "放量下跌", 10), ("quiet", "上升趋势中缩量回调", "下降趋势中缩量反弹", 5)]),
+    ("价格强弱", [("momentum", "半年涨幅前 20%", "半年涨幅后 20%", 10), ("break", "创 55 日新高", "创 55 日新低", 10),
+               ("rsi", "RSI 50–70", "RSI 30–50", 5)]),
+    ("消息跳空", [("gap", "放量跳空上涨 3% 以上（3 日内）", "放量跳空下跌 3% 以上（3 日内）", 15)]),
+    ("板块", [("sector", "热门板块", "冷门板块", 15)]),
+]
+POINTS = {key: points for _, items in SCORES for key, _, _, points in items}
+
+
+def components(close, gap, dollars, eligible):
+    """每个评分项取 +1（看多）、−1（看空）或 0，只用当日收盘及以前的数据。"""
+    mean = lambda k: close.rolling(k).mean()
+    ma20, ma50, ma200 = mean(20), mean(50), mean(200)
+    recent = lambda x, days: x.rolling(days, min_periods=1).max().eq(1)
+    up = lambda a, b: (a > b) & (a.shift() <= b.shift())
+    side = lambda bull, bear: bull.astype(np.int8) - bear.astype(np.int8)
+    fast = close.ewm(span=12, min_periods=60).mean() - close.ewm(span=26, min_periods=60).mean()
+    slow = fast.ewm(span=9, min_periods=9).mean()
+    heavy = dollars > 2 * dollars.rolling(20, min_periods=15).mean().shift()
+    light = dollars.rolling(5).mean() < 0.8 * dollars.rolling(60, min_periods=50).mean()
+    strength = rsi(close)
+    rank = (close / close.shift(126) - 1).where(eligible).rank(axis=1, pct=True)
+    peers, whole = sector_returns(close.where(eligible))
+    peers = peers.reindex(columns=close.columns)
+    return {
+        "above": side(close > ma200, close < ma200),
+        "align": side((close > ma20) & (ma20 > ma50) & (ma50 > ma200), (close < ma20) & (ma20 < ma50) & (ma50 < ma200)),
+        "cross": side(recent(up(ma20, ma50), 5) & (ma20 > ma50), recent(up(ma50, ma20), 5) & (ma20 < ma50)),
+        "macd": side(recent(up(fast, slow), 3) & (fast > slow), recent(up(slow, fast), 3) & (fast < slow)),
+        "volume": side(heavy & (close > close.shift()), heavy & (close < close.shift())),
+        "quiet": side(light & (close > ma200) & (close < close.shift(5)), light & (close < ma200) & (close > close.shift(5))),
+        "momentum": side(rank > 0.8, rank <= 0.2),
+        "break": side(close >= close.rolling(55).max(), close <= close.rolling(55).min()),
+        "rsi": side((strength >= 50) & (strength <= 70), (strength >= 30) & (strength < 50)),
+        "gap": side(recent((gap >= 0.03) & heavy, 3), recent((gap <= -0.03) & heavy, 3)),
+        "sector": side(peers.ge(whole.quantile(0.75, axis=1), axis=0), peers.le(whole.quantile(0.25, axis=1), axis=0)),
+    }
+
+
+def total(parts, points=POINTS):
+    return sum(parts[k].astype(float) * points[k] for k in points)

@@ -1,4 +1,4 @@
-"""找出 OKX 美股里每只股票今天满足哪些指标，写入 docs/data/signals.json。用法：python research/scan.py"""
+"""找出 OKX 美股里每只股票今天满足哪些指标、得多少分，写入 docs/data/signals.json。用法：python research/scan.py"""
 import json
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 import data
-from signals import SECTOR_OF, compute, sector_returns
+from signals import POINTS, SECTOR_OF, components, compute, sector_returns, total
 from vix import read_vix
 
 
@@ -44,10 +44,14 @@ def main(end=None):
     gap = (1 + r) / (1 + tables["intraday"][names]) - 1
     vix = read_vix((end - timedelta(days=760)).isoformat())
     signals = compute(close, gap, dollars, vix, eligible)
+    parts = components(close, gap, dollars, eligible)
+    score = total(parts).iloc[-1]
+    side = {k: v.iloc[-1] for k, v in parts.items()}
     _, sectors = sector_returns(close.where(eligible))
     today = {k: v.iloc[-1] for k, v in signals.items()}
     stocks = [{"s": s, "sector": SECTOR_OF.get(s, "其他"), "price": round(float(price[s].iloc[-1]), 2),
-               "day": round(float(r[s].iloc[-1]), 4), "on": [k for k in today if bool(today[k][s])]}
+               "day": round(float(r[s].iloc[-1]), 4), "on": [k for k in today if bool(today[k][s])],
+               "score": int(score[s]), "parts": {k: int(side[k][s]) for k in POINTS if side[k][s]}}
               for s in names if s in symbols and bool(eligible[s].iloc[-1])]
     board = sectors.iloc[-1].dropna().sort_values(ascending=False)
     result = {"date": calendar[-1], "vix": float(vix.iloc[-1]), "vix_date": vix.index[-1],
