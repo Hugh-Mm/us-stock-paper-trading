@@ -14,7 +14,7 @@ class Fake:
     """100 只股票，编号越大涨得越多；QQQ 不动。"""
 
     def __init__(self):
-        self.now, self.price, self.past_factor, self.last_close, self.missing = NOW, {}, {}, {}, set()
+        self.now, self.price, self.past_factor, self.last_close, self.missing, self.market = NOW, {}, {}, {}, set(), 0.0
 
     def members(self, day):
         return NAMES
@@ -26,11 +26,10 @@ class Fake:
     def closes(self, symbols, now):
         out = {}
         for s in symbols:
-            rise = 0 if s == "QQQ" else (NAMES.index(s) - 30) / 200
+            rise = self.market if s == "QQQ" else (NAMES.index(s) - 30) / 200 if s in NAMES else 0
             rows = [100 / (1 + rise * (1 - i / 199)) * (1.01 if i % 2 else 1) for i in range(199)] + [100.0]
             out[s] = [(f"2026-{i:03}", c * self.past_factor.get(s, 1)) for i, c in enumerate(rows)]
         return out
-
 
     def dollars(self, symbols, now):
         return {s: 1000 - NAMES.index(s) for s in symbols}
@@ -82,8 +81,8 @@ class CompareTest(unittest.TestCase):
     def test_first_run_opens_all_accounts(self):
         self.assertTrue(self.step())
         for key, book in self.state["books"].items():
-            self.assertEqual(len(book["positions"]), 1 if key == "qqq" else 10)
-            self.assertAlmostEqual(book["equity"], 9993, delta=0.2)
+            self.assertEqual(len(book["positions"]), {"qqq": 1, "safe": 42}.get(key, 10))
+            self.assertAlmostEqual(book["equity"], 9995 if key == "safe" else 9993, delta=0.2)
             self.assertGreaterEqual(book["cash"], 0)
 
     def test_closed_market_changes_nothing(self):
@@ -113,17 +112,48 @@ class CompareTest(unittest.TestCase):
         self.step(days=43)
         self.assertEqual(len(self.state["books"]["hot"]["trades"]), count)
 
+    def share(self, *symbols):
+        book = self.state["books"]["safe"]
+        return sum(book["positions"].get(s, {"qty": 0})["qty"] * 100 for s in symbols) / 10000
+
+    def test_safe_mixes_and_halves_stocks_below_average(self):
+        self.source.market = 0.5
+        self.step()
+        book = self.state["books"]["safe"]
+        self.assertAlmostEqual(self.share("GLD"), 0.2, places=3)
+        self.assertAlmostEqual(self.share("IEF"), 0.2, places=3)
+        self.assertAlmostEqual(self.share(*NAMES), 0.6, places=3)
+        count = len(book["trades"])
+        self.step(hours=1)
+        self.assertEqual(len(book["trades"]), count)
+        self.source.market = -0.5  # 第二天收盘数据显示跌破 200 日线
+        self.step(days=1)
+        self.assertAlmostEqual(self.share(*NAMES), 0.3, places=3)
+        self.assertAlmostEqual(self.share("GLD"), 0.2, places=3)
+        self.assertAlmostEqual(book["cash"] / 10000, 0.3, places=2)
+        self.assertGreaterEqual(book["cash"], 0)
+        self.source.market = 0.5
+        self.step(days=2)
+        self.assertAlmostEqual(self.share(*NAMES), 0.6, places=2)
+
+    def test_safe_waits_for_missing_fund(self):
+        self.source.missing = {"IEF"}
+        self.step()
+        self.assertEqual(self.state["books"]["safe"]["positions"], {})
+        self.assertEqual(len(self.state["books"]["strong"]["positions"]), 10)
+        self.source.missing = set()
+        self.step(hours=1)
+        self.assertGreater(self.share("IEF"), 0.19)
+
     def test_new_rule_joins_running_comparison(self):
         self.step()
         before = json.dumps(self.state["books"]["strong"]["positions"])
-        del self.state["books"]["hot"]
-        for book in self.state["books"].values():
-            del book["period"]
+        del self.state["books"]["safe"], self.state["trend"]
         self.state["history"] = [row[:-2] + row[-1:] for row in self.state["history"]]
         self.step(hours=1)
         self.assertEqual(json.dumps(self.state["books"]["strong"]["positions"]), before)
-        self.assertEqual(len(self.state["books"]["hot"]["positions"]), 10)
-        self.assertEqual({len(row) for row in self.state["history"]}, {6})
+        self.assertGreater(self.share("GLD"), 0.19)
+        self.assertEqual({len(row) for row in self.state["history"]}, {7})
         self.assertEqual(self.state["history"][0][-1], 10000)
 
     def test_split_does_not_change_equity(self):

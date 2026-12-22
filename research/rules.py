@@ -65,6 +65,31 @@ def hot(r, p):
     return pd.Series(out[1:], days[first + 1:])
 
 
+def safe(curves, fund):
+    """稳健组合：四条规则各 15%、黄金和国债各 20%，每月恢复比例；QQQ 收盘跌破 200 日线后，隔一天把股票减半。"""
+    import data
+    codes = {"GLD": "usGLD.AM", "IEF": "usIEF.OQ"}
+    data.UNIVERSE["code"].update(codes)
+    for job in [(k, s, i) for k in ("qfq", "hfq") for s in codes for i in range(len(data.WINDOWS))]:
+        data.fetch(job)
+    days = fund.index
+    moves = pd.DataFrame({k: curves[k].pct_change().fillna(curves[k].iloc[0] - 1) for k in rules.RULES})
+    for s in codes:
+        moves[s] = data.clean(s, days)["returns"].reindex(moves.index).fillna(0)
+    line = (1 + fund.fillna(0)).cumprod()
+    above = (line > line.rolling(200).mean()).shift(2).reindex(moves.index).values
+    w, out, before = np.zeros(6), [], None
+    for i, (day, row) in enumerate(zip(moves.index, moves.values)):
+        paid, now = 0.0, (day[:7], bool(above[i]))
+        if now != before:
+            target = np.array([0.15 * (1 if above[i] else 0.5)] * 4 + [0.2, 0.2])
+            paid, w, before = COST * np.abs(target - w).sum(), target, now
+        gain = w @ row - paid
+        out.append(gain)
+        w = w * (1 + row) / (1 + gain)
+    return (1 + pd.Series(out, moves.index)).cumprod()
+
+
 def main():
     r, p = pd.read_pickle(CACHE / "indexes.pkl")
     curves, held = run(r, p)
@@ -73,7 +98,8 @@ def main():
     curves["qqq"] = (1 + fund.reindex(curves["strong"].index).fillna(0)).cumprod()
     mix = sum(curves[k].pct_change().fillna(curves[k].iloc[0] - 1) for k in rules.RULES) / len(rules.RULES)
     curves["mix"] = (1 + mix).cumprod()
-    names = {**{k: v[0] for k, v in rules.RULES.items()}, "mix": "四条各占四分之一", "qqq": "持有 QQQ", "equal": "100 只等权持有"}
+    curves["safe"] = safe(curves, fund)
+    names = {**{k: v[0] for k, v in rules.RULES.items()}, "safe": "稳健组合", "mix": "四条各占四分之一", "qqq": "持有 QQQ", "equal": "100 只等权持有"}
     base, rows = curves["qqq"], []
     ahead = lambda c, days: c.shift(-days) / c - 1
     for k, name in names.items():

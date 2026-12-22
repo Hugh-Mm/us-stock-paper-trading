@@ -3,16 +3,16 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>四条规则对比</title>
+<title>规则与组合对比</title>
 <style>
 :root {
   color-scheme: light dark;
   --page: #f6f6f5; --surface: #ffffff; --ink: #191919; --ink-2: #666666; --line: #e4e4e2;
-  --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --s5: #ee7fac; --warn: #fbb315;
+  --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --s5: #ee7fac; --s6: #008a17; --warn: #fbb315;
 }
 @media (prefers-color-scheme: dark) {
   :root { --page: #101010; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c; --line: #303030;
-    --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s5: #e24d8b; }
+    --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s5: #e24d8b; --s6: #0aac23; }
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--page); color: var(--ink);
@@ -58,7 +58,7 @@ li + li { margin-top: 6px; }
 <body>
 <main>
   <p class="muted"><a href="./">← 模拟盘</a></p>
-  <h1>四条选股规则对比</h1>
+  <h1>选股规则与组合对比</h1>
   <p class="muted" id="updated">正在读取…</p>
   <section class="card note" id="notes" hidden></section>
   <div id="live" hidden>
@@ -83,8 +83,9 @@ li + li { margin-top: 6px; }
     <h2>比较办法（开始前定好，中途不改）</h2>
     <ol>
       <li>四个账户同一天起步，各 1 万美元、1 倍、10 只股票，都从当时的纳指 100 成分股里选。“追热”当天晚些时候加入，之前的曲线按 1 万美元画平。</li>
+      <li>“稳健组合”也在当天加入：四条规则各 15%、黄金（GLD）20%、7–10 年期美国国债（IEF）20%。QQQ 收盘跌破 200 日线，下一个交易日把股票部分减半，站回再加回。</li>
       <li>每月第一个交易日调仓一次，“追热”只在每年 1 月第一个交易日换（“买回调”已持有的跌出前 20 名才卖，这一条在起步当天、第一次调仓前补上），按真实美股价格成交，单边成本 0.07%；拆股自动修正，分红视为再投资。</li>
-      <li>对照是同时买入并一直持有 QQQ。先看收益有没有超过它，再看最大回撤。</li>
+      <li>对照是同时买入并一直持有 QQQ。先看收益有没有超过它，再看最大回撤；“稳健组合”主要看回撤是不是明显更小。</li>
       <li>满 6 个月看一次，满 12 个月下结论。落后 QQQ 超过 15 个百分点，或回撤超过历史最大值的规则淘汰。</li>
     </ol>
   </section>
@@ -147,6 +148,12 @@ function showLive(s) {
   table("daily", ["日期", ...keys.map(name)], [...daily].reverse().map(([d, p]) => [d, ...keys.map(k => usd(p[col(k)]))]));
   choices("books", keys.map(k => [k === "qqq" ? "QQQ" : name(k), k]), k => {
     const facts = Object.fromEntries((s.picks[k] || []).map(x => [x[0], x])), book = s.books[k];
+    if (k === "safe") {
+      const [on, gap] = s.trend, total = book.equity;
+      $("rule").textContent = `${s.rules[k][1]}。${on} 收盘，QQQ 在 200 日线${gap > 0 ? "上" : "下"}方 ${Math.abs(gap * 100).toFixed(1)}%，现在${gap > 0 ? "股票满配" : "股票减半"}，现金占 ${(book.cash / total * 100).toFixed(0)}%。`;
+      return table("holdings", ["持仓", "占比", "现价", "市值", "浮动盈亏"], Object.entries(book.positions).sort((a, b) => b[1].qty * b[1].last - a[1].qty * a[1].last)
+        .map(([n, p]) => [{ GLD: "GLD 黄金", IEF: "IEF 国债" }[n] || n, (p.qty * p.last / total * 100).toFixed(1) + "%", usd(p.last), usd(p.qty * p.last), pct(p.last / p.entry - 1)]));
+    }
     $("rule").textContent = k === "qqq" ? "开始时买入，之后不动。" : `${s.rules[k][1]}。右边三列是选股时（${book.signal || s.signal} 收盘）的数值，上市不满半年的没有。`;
     table("holdings", ["股票", "现价", "市值", "浮动盈亏", "半年涨幅", "年化波动", "RSI"], Object.entries(book.positions)
       .sort((a, b) => b[1].qty * b[1].last - a[1].qty * a[1].last)

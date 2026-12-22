@@ -12,7 +12,7 @@
 
 仓库 **Settings → Pages**，Source 选 **Deploy from a branch**，分支选 **main**、目录选 **/docs**，保存。一两分钟后访问 <https://hugh-mm.github.io/us-stock-paper-trading/>。
 
-## 四条规则对比
+## 规则与组合对比
 
 [对比网页](https://hugh-mm.github.io/us-stock-paper-trading/compare.html)：四个账户同一天起步，各 1 万美元、1 倍，每月（追热为每年 1 月）从当时的纳指 100 成分股里选 10 只，按真实美股价格成交，对照是一直持有 QQQ。规则在 `trader/rules.py`，账户在 `trader/compare.py`，历史回测是 `research/rules.py`。
 
@@ -22,6 +22,7 @@
 | 求稳 | 半年涨幅名次和低波动名次各占一半 |
 | 买回调 | 半年涨幅前 30% 的股票里 RSI 最低，已持有的跌出前 20 名才卖 |
 | 追热 | 近 21 个交易日平均成交额最大，买入后拿到下一年 1 月 |
+| 稳健组合 | 四条规则各 15%、黄金 20%、国债 20%；QQQ 跌破 200 日线时股票减半 |
 
 开始后不改规则。满 6 个月看一次，满 12 个月下结论。
 

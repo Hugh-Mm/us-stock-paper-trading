@@ -1,4 +1,4 @@
-"""四条选股规则的对比账户：各 1 万美元、1 倍、按真实美股价格成交，另有一个一直持有 QQQ 的账户作对照。
+"""四条选股规则的对比账户：各 1 万美元、1 倍、按真实美股价格成交，另有稳健组合和一直持有 QQQ 的对照账户。
 
 每次运行：取成分股报价 → 每天第一次运行时按复权价修正拆股和分红 → 每月（追热为每年）第一个交易日调仓 → 记录权益。
 只在美股常规交易时间成交和记录；结果写入 docs/data/compare.json。
@@ -15,6 +15,8 @@ from . import market, rules
 from .run import ROOT, load, save
 
 START, BENCHMARK, COST = 10000.0, "QQQ", 0.0007  # 单边手续费加滑点
+SAFE = {"GLD": 0.2, "IEF": 0.2}  # 稳健组合：黄金、7–10 年期美国国债，其余 60% 给四条规则
+NAMES = {**rules.RULES, "safe": ("稳健组合", "四条规则合占 60%、黄金 20%、国债 20%；QQQ 收盘跌破 200 日线时股票减半，站回再加回；每月第一个交易日恢复比例")}
 MEMBERS = "https://raw.githubusercontent.com/jmccarrell/n100tickers/main/src/nasdaq_100_ticker_history/n100-ticker-changes-{}.yaml"
 
 
@@ -116,19 +118,19 @@ def adjust(book, closes, quotes):
             p["qty"], p["entry"], p["close"] = p["qty"] * factor, p["entry"] / factor, quotes[symbol][1]
 
 
-def rebalance(book, chosen, slots, quotes, closes, now_ms):
-    """调到每只 1/slots；不足名额的留现金。成本按买卖差额计。"""
+def rebalance(book, weights, quotes, closes, now_ms):
+    """调到 weights 里的比例，剩下的留现金。成本按买卖差额计。"""
     prices = {s: q[0] for s, q in quotes.items()}
     total, held = value(book, prices), book["positions"]
-    turnover = sum(abs(total / slots * (s in chosen) - held.get(s, {"qty": 0})["qty"] * prices.get(s, 0)) for s in {*held, *chosen})
-    each, trades, after = (total - COST * turnover * 1.01) / slots, [], {}
-    for symbol in sorted({*held, *chosen}):
+    turnover = sum(abs(total * weights.get(s, 0) - held.get(s, {"qty": 0})["qty"] * prices.get(s, 0)) for s in {*held, *weights})
+    total, trades, after = total - COST * turnover * 1.01, [], {}
+    for symbol in sorted({*held, *weights}):
         if symbol not in prices:  # 停牌或退市：没有报价就先不动
             after[symbol] = held[symbol]
             continue
         old = held.get(symbol, {"qty": 0.0, "entry": 0.0})
         price = prices[symbol]
-        want = each / price if symbol in chosen else 0.0
+        want = total * weights.get(symbol, 0) / price
         delta = want - old["qty"]
         book["cash"] -= delta * price + abs(delta) * price * COST
         if want:
@@ -146,11 +148,48 @@ def period(key, today):
     return "once" if key == "qqq" else today[:4] if key in rules.YEARLY else today[:7]
 
 
+def trend(rows):
+    """QQQ 离 200 日线多远：[日期, 比例]；历史不够返回 None。"""
+    closes = [c for _, c in rows][-200:]
+    return [rows[-1][0], round(closes[-1] / (sum(closes) / 200) - 1, 4)] if len(closes) == 200 else None
+
+
+def safe_weights(books, above, quotes):
+    """四条规则账户当前的持仓按比例缩小，每条 15%，跌破 200 日线时减半，再加黄金和国债。"""
+    out, prices = dict(SAFE), {s: q[0] for s, q in quotes.items()}
+    for key in rules.RULES:
+        total = value(books[key], prices)
+        for symbol, p in books[key]["positions"].items():
+            out[symbol] = out.get(symbol, 0) + 0.6 / len(rules.RULES) * (1 if above else 0.5) * p["qty"] * prices.get(symbol, p["last"]) / total
+    return out
+
+
+def update_safe(state, today, quotes, closes, now_ms):
+    """稳健组合：换月，或者 QQQ 穿过 200 日线时调仓。要等四条规则当月都调完。"""
+    book, books = state["books"]["safe"], state["books"]
+    if not state.get("trend") or any(books[k]["period"] != period(k, today) for k in rules.RULES):
+        return
+    now = safe_period(state, today)
+    if book["period"] == now:
+        return
+    weights = safe_weights(books, state["trend"][1] > 0, quotes)
+    ready = {s: w for s, w in weights.items() if s in quotes and s in closes}
+    if not set(SAFE) <= set(ready) or len(ready) < 0.9 * len(weights):
+        state["notes"].append(f"稳健组合：只取到 {len(ready)}/{len(weights)} 只的数据，推迟到下一轮调仓")
+        return
+    book["trades"] = (book["trades"] + rebalance(book, ready, quotes, closes, now_ms))[-400:]
+    book["period"], book["signal"] = now, state["trend"][0]
+
+
+def safe_period(state, today):
+    return f"{today[:7]} {'上' if state['trend'][1] > 0 else '下'}" if state.get("trend") else None
+
+
 def upgrade(state):
     """旧文件：补上每个账户的期数；新加的规则从现在开始，之前的曲线按起始资金补平。"""
     for key, book in state["books"].items():
         book.setdefault("period", ("once" if key == "qqq" else state["month"]) if book["positions"] else None)
-    for key in rules.RULES:
+    for key in NAMES:
         if key not in state["books"]:
             state["books"][key] = {"cash": START, "equity": START, "positions": {}, "trades": [], "period": None}
             state["history"] = [[*row, START] for row in state["history"]]
@@ -163,16 +202,18 @@ def step(state, now, source):
     head = source.quotes([BENCHMARK])
     if BENCHMARK not in head or not session_open(head[BENCHMARK], now):
         return False
-    state["notes"], state["rules"] = [], {k: list(v) for k, v in rules.RULES.items()}
+    state["notes"], state["rules"] = [], {k: list(v) for k, v in NAMES.items()}
     upgrade(state)
-    due = [k for k, b in state["books"].items() if b["period"] != period(k, today)]
+    due = [k for k, b in state["books"].items() if k != "safe" and b["period"] != period(k, today)]
+    waiting = safe_period(state, today) is None or state["books"]["safe"]["period"] != safe_period(state, today)
     members = source.members(today) if due else []
-    quotes = source.quotes({*held, *members, BENCHMARK})
-    closes = source.closes({*held, *members, BENCHMARK}, now) if due or state["adjusted"] != today else {}
+    quotes = source.quotes({*held, *members, *SAFE, BENCHMARK})
+    closes = source.closes({*held, *members, *SAFE, BENCHMARK}, now) if due or waiting or state["adjusted"] != today else {}
     if closes:
         for book in state["books"].values():
             adjust(book, closes, quotes)
         state["adjusted"] = today
+        state["trend"] = trend(closes.get(BENCHMARK, [])) or state.get("trend")
     if due:
         last = max(rows[-1][0] for rows in closes.values())
         ready = [s for s in members if s in closes and s in quotes and closes[s][-1][0] == last]
@@ -188,12 +229,14 @@ def step(state, now, source):
                 state["notes"].append(f"{key}：只取到 {count}/{len(members)} 只成分股的数据，推迟到下一轮调仓")
                 continue
             chosen = [BENCHMARK] if key == "qqq" else rules.busiest(dollars) if key == "hot" else rules.choose(key, table, book["positions"])
-            book["trades"] = (book["trades"] + rebalance(book, chosen, 1 if key == "qqq" else rules.TOP, quotes, closes, now_ms))[-400:]
+            book["trades"] = (book["trades"] + rebalance(book, {s: 1 if key == "qqq" else 1 / rules.TOP for s in chosen}, quotes, closes, now_ms))[-400:]
             book["period"], book["signal"] = period(key, today), last
             if key != "qqq":
                 fact = lambda s: [round(table[s]["change"], 4), round(table[s]["volatility"] * 252 ** 0.5, 4), round(table[s]["rsi"], 1)] if s in table else [None] * 3
                 state["picks"][key] = [[s, *fact(s)] for s in chosen]
                 state["month"], state["signal"], state["members"] = today[:7], last, len(members)
+    if closes:
+        update_safe(state, today, quotes, closes, now_ms)
     if not any(b["positions"] for b in state["books"].values()):
         return False
     row = [now_ms]
@@ -214,8 +257,8 @@ def step(state, now, source):
 
 def new_state():
     return {"started": None, "ts": None, "month": None, "adjusted": None, "signal": None, "members": 0, "picks": {}, "notes": [], "history": [],
-            "rules": {k: list(v) for k, v in rules.RULES.items()}, "start_cash": START,
-            "books": {k: {"cash": START, "equity": START, "positions": {}, "trades": [], "period": None} for k in [*rules.RULES, "qqq"]}}
+            "trend": None, "rules": {k: list(v) for k, v in NAMES.items()}, "start_cash": START,
+            "books": {k: {"cash": START, "equity": START, "positions": {}, "trades": [], "period": None} for k in [*NAMES, "qqq"]}}
 
 
 def main(path=ROOT / "docs" / "data" / "compare.json", now=None, source=None):
