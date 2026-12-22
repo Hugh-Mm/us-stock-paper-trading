@@ -37,7 +37,7 @@
 
 **不要把 31.6% 当成预期收益。** 这 7 只是今天回头看的赢家，数字都偏乐观；去掉 NVDA 和 TSLA 后，策略还不如一直持有。
 
-更多因子和开仓规则的检验见 [research](research/README.md)。
+更多因子、开仓规则和 3884 种指标组合的检验见 [research](research/README.md)，组合可以在[网页](https://hugh-mm.github.io/us-stock-paper-trading/combos.html)上自己搭配。
 
 ## 已知限制
 

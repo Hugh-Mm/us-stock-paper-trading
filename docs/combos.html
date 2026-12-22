@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>指标组合</title>
+<style>
+:root { color-scheme: light dark; --page: #f6f6f5; --surface: #ffffff; --ink: #191919; --ink-2: #666666; --line: #e4e4e2; --accent: #2370cd; --on-accent: #ffffff; --warn: #fbb315; }
+@media (prefers-color-scheme: dark) {
+  :root { --page: #101010; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c; --line: #303030; --accent: #84b9f3; --on-accent: #101010; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink);
+  font: 15px/1.55 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; }
+main { max-width: 960px; margin: 0 auto; padding: 28px 16px 56px; }
+h1 { font-size: 22px; margin: 0; }
+h2 { font-size: 16px; margin: 0 0 10px; }
+p { margin: 0; }
+a { color: var(--accent); }
+.muted { color: var(--ink-2); font-size: 13px; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 18px; margin-top: 16px; }
+.note { border-left: 4px solid var(--warn); }
+.group { display: grid; grid-template-columns: 76px 1fr; gap: 4px 10px; padding: 9px 0; border-top: 1px solid var(--line); }
+.group:first-of-type { border-top: 0; }
+.group > span { color: var(--ink-2); font-size: 13px; padding-top: 6px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+button { font: inherit; font-size: 14px; color: var(--ink); background: none; border: 1px solid var(--line); border-radius: 16px; padding: 4px 12px; cursor: pointer; }
+button[aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.bar h2 { margin: 0; }
+.verdict { font-size: 18px; font-weight: 600; margin-bottom: 4px; }
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { padding: 8px 10px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--line); }
+th { font-size: 13px; font-weight: 500; color: var(--ink-2); }
+th:first-child, td:first-child { text-align: left; padding-left: 0; }
+td.wrap { white-space: normal; min-width: 200px; }
+tr:last-child td { border-bottom: 0; }
+td button { border: 0; padding: 0; text-align: left; color: var(--accent); border-radius: 2px; }
+</style>
+</head>
+<body>
+<main>
+  <p class="muted"><a href="./">← 模拟盘</a></p>
+  <h1>指标组合</h1>
+  <p class="muted" id="when">正在读取…</p>
+  <div id="app" hidden>
+    <section class="card note"><p id="truth"></p></section>
+    <section class="card">
+      <div class="bar"><h2>选择指标</h2><button type="button" id="clear">清空</button></div>
+      <p class="muted">每组最多选一个，再点一次取消。</p>
+      <div id="groups"></div>
+    </section>
+    <section class="card">
+      <div class="bar"><h2 id="title"></h2><div class="chips" id="holds" role="group" aria-label="持有天数"></div></div>
+      <p class="verdict" id="verdict" aria-live="polite"></p>
+      <p class="muted" id="why"></p>
+      <div class="scroll" style="margin-top:10px"><table id="stats"></table></div>
+      <p class="muted" style="margin-top:10px">超额收益：比同一股票池平均多赚多少，已扣 0.14% 买卖成本。t 值衡量结果有多稳，两段都大于 2 才值得认真看。</p>
+    </section>
+    <section class="card">
+      <h2 id="matchTitle"></h2>
+      <div class="scroll"><table id="matches"></table></div>
+    </section>
+    <section class="card">
+      <h2>历史成绩最好的组合</h2>
+      <p class="muted" style="margin-bottom:8px">按两个股票池、前后两段里最差的 t 值排序。点名称可载入上面的选择。</p>
+      <div class="scroll"><table id="best"></table></div>
+    </section>
+    <section class="card">
+      <h2>大盘情绪</h2>
+      <div class="scroll"><table id="mood"></table></div>
+      <p class="muted" id="moodNow" style="margin-top:10px"></p>
+    </section>
+    <section class="card">
+      <h2>板块近 21 个交易日涨幅</h2>
+      <div class="scroll"><table id="sectors"></table></div>
+      <p class="muted" style="margin-top:10px">板块为自行分类，按成员等权平均。前四分之一算热门，后四分之一算冷门。</p>
+    </section>
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const POOL = { okx: "OKX 美股", large_2011: "2011 年大盘股" };
+const pct = (v, d = 1) => { const r = +(v * 100).toFixed(d); return (r > 0 ? "+" : r < 0 ? "−" : "") + Math.abs(r).toFixed(d) + "%"; };
+const num = v => v == null ? "–" : (v < 0 ? "−" : "") + Math.abs(v / 100).toFixed(1);
+const usd = v => "$" + v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const get = n => fetch(`data/${n}.json?t=${Date.now()}`).then(r => r.ok ? r.json() : null);
+function el(tag, content, attrs = {}) {
+  const node = document.createElement(tag);
+  if (content instanceof Node) node.append(content); else if (content != null) node.textContent = content;
+  for (const k in attrs) node.setAttribute(k, attrs[k]);
+  return node;
+}
+function table(id, heads, rows, empty, wrap = -1) {
+  const head = el("tr"), top = el("thead"), body = el("tbody");
+  heads.forEach(h => head.append(el("th", h, { scope: "col" }))); top.append(head);
+  rows.forEach(r => { const tr = el("tr"); r.forEach((c, i) => tr.append(el("td", c, i === wrap ? { class: "wrap" } : {}))); body.append(tr); });
+  if (!rows.length) { const tr = el("tr"); tr.append(el("td", empty, { colspan: heads.length, class: "wrap" })); body.append(tr); }
+  $(id).replaceChildren(top, body);
+}
+Promise.all([get("combos"), get("signals")]).then(([data, scan]) => {
+  if (!data) throw 0;
+  const pools = Object.keys(data.pools), sizes = data.groups.map(g => g[1].length + 1);
+  const names = Object.fromEntries(data.groups.flatMap(g => g[1]));
+  const locate = pick => pick.reduce((i, n, g) => i * sizes[g] + n, 0);
+  const decode = i => { const p = []; for (let g = sizes.length - 1; g >= 0; g--) { p[g] = i % sizes[g]; i = Math.floor(i / sizes[g]); } return p; };
+  const keys = pick => pick.map((n, g) => n && data.groups[g][1][n - 1][0]).filter(Boolean);
+  const label = pick => keys(pick).map(k => names[k]).join(" + ");
+  const mood = data.groups.findIndex(g => g[0] === "市场情绪");
+  let pick = sizes.map(() => 0), hold = 1;
+
+  const c = data.check, total = data.rows.filter(Boolean).length;
+  const passed = pools.map(p => `${POOL[p]} ${c[p].passed} 种（纯靠运气平均会有 ${c[p].chance.toFixed(1)} 种）`).join("，");
+  $("truth").textContent = `一共测了 ${total.toLocaleString("en-US")} 种组合。持有 20 天时，在 2019 年前后两段都可靠的：${passed}。把这里当作筛选和学习工具，不要当作买入信号。`;
+  $("when").textContent = `回测 2011 年至 ${data.through}` + (scan ? ` · 今日扫描按 ${scan.date} 收盘` : "");
+
+  data.groups.forEach(([title, items], g) => {
+    const row = el("div", null, { class: "group" }), chips = el("div", null, { class: "chips", role: "group", "aria-label": title });
+    items.forEach(([, name], i) => {
+      const b = el("button", name, { type: "button" });
+      b.onclick = () => { pick[g] = pick[g] === i + 1 ? 0 : i + 1; render(); };
+      chips.append(b);
+    });
+    row.append(el("span", title), chips); $("groups").append(row);
+  });
+  data.holds.forEach((h, i) => { const b = el("button", `持有 ${h} 天`, { type: "button" }); b.onclick = () => { hold = i; render(); }; $("holds").append(b); });
+  $("clear").onclick = () => { pick = sizes.map(() => 0); render(); };
+
+  function judge(row) {
+    const s = row.map(p => p[hold]);
+    if (s.some(x => x[0] < 200 || x[3] == null || x[4] == null)) return ["样本太少，无法判断", "至少一个股票池里出现不到 200 次，或某一段时间太短。"];
+    const t = s.flatMap(x => [x[3], x[4]]), low = Math.min(...t);
+    if (low >= 200) return ["前后两段、两个股票池都可靠", "这种情况极少，仍要考虑是从几千种里挑出来的。"];
+    if (low > 0) return ["方向一致，但不够可靠", "四次检验都是正的，但至少一次小到可能只是运气。"];
+    if (Math.max(...t) <= 0) return ["历史上跑输平均", "四次检验都没有超额收益。"];
+    return ["不可靠", "换一段时间或换一个股票池，结果就变了方向。"];
+  }
+  function render() {
+    [...$("groups").children].forEach((row, g) => [...row.lastChild.children].forEach((b, i) => b.setAttribute("aria-pressed", pick[g] === i + 1)));
+    [...$("holds").children].forEach((b, i) => b.setAttribute("aria-pressed", i === hold));
+    const on = keys(pick), row = data.rows[locate(pick)];
+    $("title").textContent = on.length ? label(pick) : "历史表现";
+    if (row) {
+      [$("verdict").textContent, $("why").textContent] = judge(row);
+      table("stats", ["股票池", "出现次数", "平均超额", "跑赢比例", "2011–2018 t 值", "2019 至今 t 值"], pools.map((p, i) => {
+        const [n, ex, win, a, b] = row[i][hold];
+        return [POOL[p], n.toLocaleString("en-US"), ex == null ? "–" : pct(ex / 1e4), win == null ? "–" : (win / 10).toFixed(0) + "%", num(a), num(b)]; }));
+    } else {
+      $("verdict").textContent = on.length ? "只选情绪时，看下面的“大盘情绪”" : "先选一个指标";
+      $("why").textContent = on.length ? "情绪对所有股票都一样，分不出个股好坏。" : "";
+      $("stats").replaceChildren();
+    }
+    if (!scan) { $("matchTitle").textContent = "今日扫描还没有数据"; return; }
+    const hit = on.length ? scan.stocks.filter(s => on.every(k => s.on.includes(k))) : [];
+    $("matchTitle").textContent = on.length ? `现在符合的股票：${hit.length} 只（共 ${scan.stocks.length} 只）` : "现在符合的股票";
+    table("matches", ["股票", "板块", "收盘价", "当日涨跌", "同时满足的其他指标"], hit.map(s => [s.s, s.sector, usd(s.price), pct(s.day),
+      s.on.filter(k => !on.includes(k) && !data.groups[mood][1].some(m => m[0] === k)).map(k => names[k]).join("、") || "–"]),
+      on.length ? "今天没有股票同时满足这些条件。" : "选择指标后显示。", 4);
+  }
+  const ranked = [];
+  data.rows.forEach((r, i) => {
+    if (!r) return;
+    const s = r.map(p => p[1]);
+    if (s.some(x => x[0] < 200 || x[3] == null || x[4] == null)) return;
+    ranked.push([Math.min(...s.flatMap(x => [x[3], x[4]])), i, s]);
+  });
+  ranked.sort((a, b) => b[0] - a[0]);
+  table("best", ["组合（持有 20 天）", ...pools.map(p => POOL[p] + "超额"), "最差 t 值"], ranked.slice(0, 12).map(([low, i, s]) => {
+    const b = el("button", label(decode(i)), { type: "button" });
+    b.onclick = () => { pick = decode(i); hold = 1; render(); $("groups").scrollIntoView({ block: "center" }); };
+    return [b, ...s.map(x => pct(x[1] / 1e4)), num(low)]; }), "没有", 0);
+  const now = scan && scan.stocks.length ? scan.stocks[0].on : [];
+  table("mood", ["状态", "独立出现", "之后 20 天标普平均", "上涨比例", "平时平均", "现在"], data.mood.map(m => [names[m.key], m.times + " 次", pct(m.mean), (m.win * 100).toFixed(0) + "%", pct(m.usual), now.includes(m.key) ? "✓ 成立" : "–"]));
+  if (scan) $("moodNow").textContent = `最新 VIX 为 ${scan.vix.toFixed(2)}（${scan.vix_date} 收盘，数据源晚一到两个交易日）。`;
+  table("sectors", ["板块", "涨幅"], scan ? scan.sectors.map(([k, v]) => [k, pct(v)]) : [], "暂无数据");
+  $("app").hidden = false;
+  render();
+}).catch(() => { $("when").textContent = "数据读取失败，请稍后刷新。"; });
+</script>
+</body>
+</html>
