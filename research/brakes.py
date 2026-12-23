@@ -51,11 +51,13 @@ def ranking(rule):
 
 
 def simulate(rule, slots=10, keep=None, review="month", target=None, days=None, need=None, cap=None, shift=0, most=3, start=0):
-    """keep：调仓日排名在这个名次以内就继续拿。review：month、每几个交易日，或 None（不按排名调仓，空位每天补）。most：每类上限；start：推迟几天开始。"""
+    """keep：调仓日排名在这个名次以内就继续拿。review：month、year、每几个交易日，或 None（不按排名调仓，空位每天补）。most：每类上限；start：推迟几天开始。"""
     ranks, group = ranking(rule), GROUP.get(cap)
     keep = keep or (20 if rule == "dip" else slots)
     if review == "month":
         when = {t + shift for t in MONTH}
+    elif review == "year":
+        when = {t + shift for t in MONTH if DAYS[t][5:7] == "01"}
     else:
         when = set(range(b.FIRST + shift, len(DAYS), review)) if review else set()
     cash, held, banned, curve, count = 1.0, {}, {}, [], 0
