@@ -1,4 +1,4 @@
-"""四条选股规则的对比账户：各 1 万美元、1 倍、按真实美股价格成交，另有稳健组合和一直持有 QQQ 的对照账户。
+"""四条选股规则的对比账户：各 1 万美元、1 倍、按真实美股价格成交，另有攻守组合和一直持有 QQQ 的对照账户。
 
 每次运行：取成分股报价 → 每天第一次运行时按复权价修正拆股和分红 → 每月（追热为每年）第一个交易日调仓 → 记录权益。
 只在美股常规交易时间成交和记录；结果写入 docs/data/compare.json。
@@ -8,15 +8,16 @@ import re
 import sys
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import market, rules
 from .run import ROOT, load, save
 
 START, BENCHMARK, COST = 10000.0, "QQQ", 0.0007  # 单边手续费加滑点
-SAFE = {"GLD": 0.2, "IEF": 0.2}  # 稳健组合：黄金、7–10 年期美国国债，其余 60% 给四条规则
-NAMES = {**rules.RULES, "safe": ("稳健组合", "四条规则合占 60%、黄金 20%、国债 20%；QQQ 收盘跌破 200 日线时股票减半，站回再加回；每月第一个交易日恢复比例")}
+SAFE = {"steady": 0.5, "hot": 0.5}  # 攻守组合：求稳、追热各一半，只用股票和现金
+NAMES = {**rules.RULES, "safe": ("攻守组合", "求稳、追热各一半；QQQ 收盘低于 200 日线、恐慌指数 VIX 又在 20～30 之间时全部换成现金，其余时间满仓；每月第一个交易日恢复比例")}
+VIX = "https://fred.stlouisfed.org/graph/fredgraph.csv?id=VIXCLS&cosd="
 MEMBERS = "https://raw.githubusercontent.com/jmccarrell/n100tickers/main/src/nasdaq_100_ticker_history/n100-ticker-changes-{}.yaml"
 
 
@@ -68,6 +69,16 @@ class Source:
                 return symbol, 0
         with ThreadPoolExecutor(6) as pool:
             return {s: v for s, v in pool.map(one, sorted(symbols)) if v}
+
+    def fear(self, day):
+        """不晚于 day 的最近一次 VIX 收盘：[日期, 数值]。FRED 在下一个交易日开盘后不久更新。"""
+        start = (datetime.fromisoformat(day) - timedelta(days=20)).date().isoformat()
+        with urllib.request.urlopen(f"{VIX}{start}", timeout=20) as response:
+            rows = [line.split(",") for line in response.read().decode().splitlines()[1:]]
+        rows = [[r[0], float(r[1])] for r in rows if len(r) == 2 and r[1] not in ("", ".") and r[0] <= day]
+        if not rows:
+            raise ValueError("FRED 没有返回 VIX")
+        return rows[-1]
 
 
 def parse_members(text, day):
@@ -154,35 +165,53 @@ def trend(rows):
     return [rows[-1][0], round(closes[-1] / (sum(closes) / 200) - 1, 4)] if len(closes) == 200 else None
 
 
-def safe_weights(books, above, quotes):
-    """四条规则账户当前的持仓按比例缩小，每条 15%，跌破 200 日线时减半，再加黄金和国债。"""
-    out, prices = dict(SAFE), {s: q[0] for s, q in quotes.items()}
-    for key in rules.RULES:
-        total = value(books[key], prices)
-        for symbol, p in books[key]["positions"].items():
-            out[symbol] = out.get(symbol, 0) + 0.6 / len(rules.RULES) * (1 if above else 0.5) * p["qty"] * prices.get(symbol, p["last"]) / total
-    return out
-
-
-def update_safe(state, today, quotes, closes, now_ms):
-    """稳健组合：换月，或者 QQQ 穿过 200 日线时调仓。要等四条规则当月都调完。"""
-    book, books = state["books"]["safe"], state["books"]
-    if not state.get("trend") or any(books[k]["period"] != period(k, today) for k in rules.RULES):
-        return
-    now = safe_period(state, today)
-    if book["period"] == now:
-        return
-    weights = safe_weights(books, state["trend"][1] > 0, quotes)
-    ready = {s: w for s, w in weights.items() if s in quotes and s in closes}
-    if not set(SAFE) <= set(ready) or len(ready) < 0.9 * len(weights):
-        state["notes"].append(f"稳健组合：只取到 {len(ready)}/{len(weights)} 只的数据，推迟到下一轮调仓")
-        return
-    book["trades"] = (book["trades"] + rebalance(book, ready, quotes, closes, now_ms))[-400:]
-    book["period"], book["signal"] = now, state["trend"][0]
+def braking(state):
+    """大盘弱、恐慌又在中间档时空仓。恐慌到 VIX 30 以上往往离底部不远，所以不躲。"""
+    return state["trend"][1] < 0 and 20 < state["fear"][1] <= 30
 
 
 def safe_period(state, today):
-    return f"{today[:7]} {'上' if state['trend'][1] > 0 else '下'}" if state.get("trend") else None
+    return f"{today[:7]} {'空仓' if braking(state) else '满仓'}" if state.get("trend") and state.get("fear") else None
+
+
+def safe_weights(books, quotes):
+    """求稳、追热两个账户当前的持仓，各按一半缩小。"""
+    out, prices = {}, {s: q[0] for s, q in quotes.items()}
+    for key, share in SAFE.items():
+        total = value(books[key], prices)
+        for symbol, p in books[key]["positions"].items():
+            out[symbol] = out.get(symbol, 0) + share * p["qty"] * prices.get(symbol, p["last"]) / total
+    return out
+
+
+def read_fear(state, now, source):
+    """更新 VIX。返回能不能用来判断：和 QQQ 是同一天收盘的，或者下午 1 点后还没等到，就用 5 天内最近的。"""
+    if not state.get("trend"):
+        return False
+    day = state["trend"][0]
+    if not state.get("fear") or state["fear"][0] < day:
+        try:
+            state["fear"] = source.fear(day)
+        except (OSError, ValueError) as exc:
+            state["notes"].append(f"恐慌指数没有取到，攻守组合暂不调整：{exc}")
+            return False
+    fresh = state["fear"][0] >= day
+    late = now.astimezone(market.NEW_YORK).hour >= 13 and state["fear"][0] >= (datetime.fromisoformat(day) - timedelta(days=5)).date().isoformat()
+    return fresh or late
+
+
+def update_safe(state, today, quotes, closes, now_ms):
+    """攻守组合：换月，或者满仓和空仓切换时调仓。要等求稳、追热当期都调完。"""
+    book, books, now = state["books"]["safe"], state["books"], safe_period(state, today)
+    if book["period"] == now or any(books[k]["period"] != period(k, today) for k in SAFE):
+        return
+    weights = {} if braking(state) else safe_weights(books, quotes)
+    ready = {s: w for s, w in weights.items() if s in quotes and s in closes}
+    if len(ready) < 0.9 * len(weights):
+        state["notes"].append(f"攻守组合：只取到 {len(ready)}/{len(weights)} 只的数据，推迟到下一轮调仓")
+        return
+    book["trades"] = (book["trades"] + rebalance(book, ready, quotes, closes, now_ms))[-400:]
+    book["period"], book["signal"] = now, state["trend"][0]
 
 
 def upgrade(state):
@@ -205,10 +234,10 @@ def step(state, now, source):
     state["notes"], state["rules"] = [], {k: list(v) for k, v in NAMES.items()}
     upgrade(state)
     due = [k for k, b in state["books"].items() if k != "safe" and b["period"] != period(k, today)]
-    waiting = safe_period(state, today) is None or state["books"]["safe"]["period"] != safe_period(state, today)
+    waiting = safe_period(state, today) is None or state["fear"][0] < state["trend"][0] or state["books"]["safe"]["period"] != safe_period(state, today)
     members = source.members(today) if due else []
-    quotes = source.quotes({*held, *members, *SAFE, BENCHMARK})
-    closes = source.closes({*held, *members, *SAFE, BENCHMARK}, now) if due or waiting or state["adjusted"] != today else {}
+    quotes = source.quotes({*held, *members, BENCHMARK})
+    closes = source.closes({*held, *members, BENCHMARK}, now) if due or waiting or state["adjusted"] != today else {}
     if closes:
         for book in state["books"].values():
             adjust(book, closes, quotes)
@@ -235,7 +264,7 @@ def step(state, now, source):
                 fact = lambda s: [round(table[s]["change"], 4), round(table[s]["volatility"] * 252 ** 0.5, 4), round(table[s]["rsi"], 1)] if s in table else [None] * 3
                 state["picks"][key] = [[s, *fact(s)] for s in chosen]
                 state["month"], state["signal"], state["members"] = today[:7], last, len(members)
-    if closes:
+    if closes and read_fear(state, now, source):
         update_safe(state, today, quotes, closes, now_ms)
     if not any(b["positions"] for b in state["books"].values()):
         return False
@@ -257,7 +286,7 @@ def step(state, now, source):
 
 def new_state():
     return {"started": None, "ts": None, "month": None, "adjusted": None, "signal": None, "members": 0, "picks": {}, "notes": [], "history": [],
-            "trend": None, "rules": {k: list(v) for k, v in NAMES.items()}, "start_cash": START,
+            "trend": None, "fear": None, "rules": {k: list(v) for k, v in NAMES.items()}, "start_cash": START,
             "books": {k: {"cash": START, "equity": START, "positions": {}, "trades": [], "period": None} for k in [*NAMES, "qqq"]}}
 
 

@@ -11,7 +11,7 @@ OKX = "https://www.okx.com/api/v5"
 TENCENT = "https://web.ifzq.gtimg.cn/appstock/app/usfqkline/get"
 NEW_YORK = ZoneInfo("America/New_York")
 # 腾讯代码后缀：OQ = 纳斯达克，N = 纽交所，AM = NYSE Arca（多数 ETF）
-EXCHANGE = {"SPY": "AM", "GLD": "AM"}
+EXCHANGE = {"SPY": "AM", "GLD": "AM"}  # GLD 只在清掉旧持仓时用到
 
 
 class MarketError(RuntimeError):

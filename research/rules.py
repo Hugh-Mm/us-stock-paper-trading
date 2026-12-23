@@ -66,23 +66,17 @@ def hot(r, p):
 
 
 def safe(curves, fund):
-    """稳健组合：四条规则各 15%、黄金和国债各 20%，每月恢复比例；QQQ 收盘跌破 200 日线后，隔一天把股票减半。"""
-    import data
-    codes = {"GLD": "usGLD.AM", "IEF": "usIEF.OQ"}
-    data.UNIVERSE["code"].update(codes)
-    for job in [(k, s, i) for k in ("qfq", "hfq") for s in codes for i in range(len(data.WINDOWS))]:
-        data.fetch(job)
-    days = fund.index
-    moves = pd.DataFrame({k: curves[k].pct_change().fillna(curves[k].iloc[0] - 1) for k in rules.RULES})
-    for s in codes:
-        moves[s] = data.clean(s, days)["returns"].reindex(moves.index).fillna(0)
+    """攻守组合：求稳、追热各一半，每月恢复比例；QQQ 收盘低于 200 日线且 VIX 在 20～30 时，隔一天全部换成现金（不计利息）。"""
+    from oil import fred
+    moves = pd.DataFrame({k: curves[k].pct_change().fillna(curves[k].iloc[0] - 1) for k in ("steady", "hot")})
     line = (1 + fund.fillna(0)).cumprod()
-    above = (line > line.rolling(200).mean()).shift(2).reindex(moves.index).values
-    w, out, before = np.zeros(6), [], None
+    vix = fred("VIXCLS").reindex(line.index).ffill()
+    brake = ((line < line.rolling(200).mean()) & (vix > 20) & (vix <= 30)).astype(float).shift(2).reindex(moves.index).values > 0
+    w, out, before = np.zeros(2), [], None
     for i, (day, row) in enumerate(zip(moves.index, moves.values)):
-        paid, now = 0.0, (day[:7], bool(above[i]))
+        paid, now = 0.0, (day[:7], brake[i])
         if now != before:
-            target = np.array([0.15 * (1 if above[i] else 0.5)] * 4 + [0.2, 0.2])
+            target = np.zeros(2) if brake[i] else np.full(2, 0.5)
             paid, w, before = COST * np.abs(target - w).sum(), target, now
         gain = w @ row - paid
         out.append(gain)
@@ -99,7 +93,7 @@ def main():
     mix = sum(curves[k].pct_change().fillna(curves[k].iloc[0] - 1) for k in rules.RULES) / len(rules.RULES)
     curves["mix"] = (1 + mix).cumprod()
     curves["safe"] = safe(curves, fund)
-    names = {**{k: v[0] for k, v in rules.RULES.items()}, "safe": "稳健组合", "mix": "四条各占四分之一", "qqq": "持有 QQQ", "equal": "100 只等权持有"}
+    names = {**{k: v[0] for k, v in rules.RULES.items()}, "safe": "攻守组合", "mix": "四条各占四分之一", "qqq": "持有 QQQ", "equal": "100 只等权持有"}
     base, rows = curves["qqq"], []
     ahead = lambda c, days: c.shift(-days) / c - 1
     for k, name in names.items():

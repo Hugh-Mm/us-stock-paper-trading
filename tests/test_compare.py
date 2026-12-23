@@ -15,6 +15,7 @@ class Fake:
 
     def __init__(self):
         self.now, self.price, self.past_factor, self.last_close, self.missing, self.market = NOW, {}, {}, {}, set(), 0.0
+        self.vix, self.vix_day = 15.0, "2026-199"
 
     def members(self, day):
         return NAMES
@@ -30,6 +31,9 @@ class Fake:
             rows = [100 / (1 + rise * (1 - i / 199)) * (1.01 if i % 2 else 1) for i in range(199)] + [100.0]
             out[s] = [(f"2026-{i:03}", c * self.past_factor.get(s, 1)) for i, c in enumerate(rows)]
         return out
+
+    def fear(self, day):
+        return [self.vix_day, self.vix]
 
     def dollars(self, symbols, now):
         return {s: 1000 - NAMES.index(s) for s in symbols}
@@ -81,8 +85,8 @@ class CompareTest(unittest.TestCase):
     def test_first_run_opens_all_accounts(self):
         self.assertTrue(self.step())
         for key, book in self.state["books"].items():
-            self.assertEqual(len(book["positions"]), {"qqq": 1, "safe": 42}.get(key, 10))
-            self.assertAlmostEqual(book["equity"], 9995 if key == "safe" else 9993, delta=0.2)
+            self.assertEqual(len(book["positions"]), {"qqq": 1, "safe": 20}.get(key, 10))
+            self.assertAlmostEqual(book["equity"], 9993, delta=0.2)
             self.assertGreaterEqual(book["cash"], 0)
 
     def test_closed_market_changes_nothing(self):
@@ -116,34 +120,42 @@ class CompareTest(unittest.TestCase):
         book = self.state["books"]["safe"]
         return sum(book["positions"].get(s, {"qty": 0})["qty"] * 100 for s in symbols) / 10000
 
-    def test_safe_mixes_and_halves_stocks_below_average(self):
-        self.source.market = 0.5
+    def test_safe_goes_to_cash_only_in_weak_nervous_market(self):
+        book = lambda: self.state["books"]["safe"]
+        self.source.market, self.source.vix = -0.5, 17.0  # 大盘弱，但不恐慌：满仓
         self.step()
-        book = self.state["books"]["safe"]
-        self.assertAlmostEqual(self.share("GLD"), 0.2, places=3)
-        self.assertAlmostEqual(self.share("IEF"), 0.2, places=3)
-        self.assertAlmostEqual(self.share(*NAMES), 0.6, places=3)
-        count = len(book["trades"])
+        self.assertAlmostEqual(self.share(*NAMES), 1.0, places=2)
+        count = len(book()["trades"])
         self.step(hours=1)
-        self.assertEqual(len(book["trades"]), count)
-        self.source.market = -0.5  # 第二天收盘数据显示跌破 200 日线
+        self.assertEqual(len(book()["trades"]), count)
+        self.source.vix, self.state["fear"] = 25.0, None  # 大盘弱，恐慌中等：空仓
         self.step(days=1)
-        self.assertAlmostEqual(self.share(*NAMES), 0.3, places=3)
-        self.assertAlmostEqual(self.share("GLD"), 0.2, places=3)
-        self.assertAlmostEqual(book["cash"] / 10000, 0.3, places=2)
-        self.assertGreaterEqual(book["cash"], 0)
-        self.source.market = 0.5
+        self.assertEqual(book()["positions"], {})
+        self.assertAlmostEqual(book()["cash"] / 10000, 1.0, places=2)
+        self.source.vix, self.state["fear"] = 35.0, None  # 极度恐慌：买回
         self.step(days=2)
-        self.assertAlmostEqual(self.share(*NAMES), 0.6, places=2)
+        self.assertAlmostEqual(self.share(*NAMES), 1.0, places=2)
+        self.assertGreaterEqual(book()["cash"], 0)
+        self.source.market, self.source.vix, self.state["fear"] = 0.5, 25.0, None  # 大盘强：满仓
+        self.step(days=6)
+        self.assertAlmostEqual(self.share(*NAMES), 1.0, places=2)
 
-    def test_safe_waits_for_missing_fund(self):
-        self.source.missing = {"IEF"}
+    def test_safe_waits_for_vix(self):
+        self.source.vix_day = "2026-198"  # VIX 还没更新到 QQQ 的同一天
         self.step()
         self.assertEqual(self.state["books"]["safe"]["positions"], {})
         self.assertEqual(len(self.state["books"]["strong"]["positions"]), 10)
-        self.source.missing = set()
+        self.source.vix_day = "2026-199"
         self.step(hours=1)
-        self.assertGreater(self.share("IEF"), 0.19)
+        self.assertGreater(self.share(*NAMES), 0.99)
+
+    def test_safe_sells_old_gold_and_bonds(self):
+        self.step()
+        old = {"qty": 20.0, "entry": 100.0, "day": "2026-199", "close": 100.0, "last": 100.0}
+        self.state["books"]["safe"].update(cash=6000.0, period="2026-12 下", positions={"GLD": dict(old), "IEF": dict(old)})
+        self.step(hours=1)
+        self.assertEqual(self.share("GLD", "IEF"), 0)
+        self.assertGreater(self.share(*NAMES), 0.99)
 
     def test_new_rule_joins_running_comparison(self):
         self.step()
@@ -152,7 +164,7 @@ class CompareTest(unittest.TestCase):
         self.state["history"] = [row[:-2] + row[-1:] for row in self.state["history"]]
         self.step(hours=1)
         self.assertEqual(json.dumps(self.state["books"]["strong"]["positions"]), before)
-        self.assertGreater(self.share("GLD"), 0.19)
+        self.assertGreater(self.share(*NAMES), 0.99)
         self.assertEqual({len(row) for row in self.state["history"]}, {7})
         self.assertEqual(self.state["history"][0][-1], 10000)
 
