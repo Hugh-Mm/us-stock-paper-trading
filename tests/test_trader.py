@@ -150,6 +150,21 @@ class StepTest(unittest.TestCase):
         self.assertEqual((trades, self.state["positions"]), ([], before))
         self.assertTrue(snap["notes"])
 
+    def test_split_is_not_a_crash(self):
+        for n in (10, 3, 1 / 5):
+            with self.subTest(n=n):
+                self.setUp()
+                _, before = self.step()
+                self.assertIn("QQQ", self.state["positions"])
+                self.market.prices["QQQ"] = 100 / n * 1.02  # 拆股后又涨了 2%
+                self.market.bars = {ms(NOW + timedelta(minutes=30)): 0.99}
+                trades, after = self.step(NOW + timedelta(hours=1))
+                self.assertEqual(trades, [])
+                self.assertAlmostEqual(after["equity"], before["equity"] * (1 + 0.02 / 3), delta=1)
+                self.assertAlmostEqual(after["hold"], before["hold"] * (1 + 0.02 / 7), delta=1)
+                _, later = self.step(NOW + timedelta(hours=2))
+                self.assertAlmostEqual(later["equity"], after["equity"], places=1)
+
     def test_equity_reconciles(self):
         self.step()
         self.market.prices.update({s: 100 + 3 * i for i, s in enumerate(CONFIG["symbols"])})
@@ -262,6 +277,14 @@ class PriceTest(unittest.TestCase):
         self.assertAlmostEqual(self.moves(adjusted, raw)[59], 0.01)
         late = [10.0] * 61 + [1.01] * 59  # 复权价的拆股日标错一天
         self.assertLess(max(abs(m) for m in self.moves(late, raw)), 0.011)
+
+    def test_split_ratio_comes_from_both_prices(self):
+        for plain, full, real in ((-0.9513, -0.0253, -0.026), (-0.958, 0.0502, 0.05), (-0.8909, 0.0906, 0.091),  # 1 拆 20、25、10，当天涨跌都不小
+                                  (6.3316, -0.2668, -0.2668),  # 10 合 1
+                                  (-0.5107, 0.0226, 0.0226), (-0.487, 0.1301, 0.1301),  # 分拆出一家公司，不是拆股
+                                  (0.0114, 1.004, 0.0114), (-0.0111, -0.8592, -0.0111),  # 复权价出错
+                                  (-0.505, None, -0.01)):
+            self.assertAlmostEqual(market.true_move(plain, full), real, places=3)
 
     def test_broken_adjusted_prices_are_ignored(self):
         raw = [100.0 + i % 7 for i in range(120)]

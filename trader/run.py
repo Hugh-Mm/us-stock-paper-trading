@@ -10,7 +10,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import account, market, strategy
+from . import account, freeze, market, strategy
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -61,6 +61,7 @@ def step(state, config, now, source):
 
     if state["benchmark"] is None:
         state["benchmark"] = {s: mids[s] for s in config["symbols"]}
+    account.split(state, mids)
 
     for symbol, position in state["positions"].items():
         account.apply_funding(state, symbol, source.funding(symbol, position["funded_to"]), mids[symbol])
@@ -141,6 +142,7 @@ def main(data_dir=ROOT / "docs" / "data", now=None, source=market, config=None):
     trades, snapshot = step(state, config, now, source)
     _, compare = step(plain, {**config, "leverage": 1}, now, source)
     snapshot["plain"], snapshot["config"], snapshot["room"] = compare["equity"], config, drop_room(state, snapshot, config)
+    snapshot["freeze"] = freeze.report()
     if history and history[-1][0] // 3600000 == snapshot["ts"] // 3600000:
         history.pop()  # 每小时只留最后一条
     history.append([snapshot["ts"], snapshot["equity"], snapshot["hold"], snapshot["spy"], compare["equity"]])

@@ -13,6 +13,7 @@ TENCENT = "https://web.ifzq.gtimg.cn/appstock/app/usfqkline/get"
 NEW_YORK = ZoneInfo("America/New_York")
 # 腾讯代码后缀：OQ = 纳斯达克，N = 纽交所，AM = NYSE Arca（多数 ETF）
 EXCHANGE = {"SPY": "AM", "GLD": "AM"}  # GLD 只在清掉旧持仓时用到
+SPLITS = (2, 3, 4, 5, 6, 7, 8, 10, 12, 15, 20, 25, 30, 40, 50)  # 常见的拆股倍数
 
 
 class MarketError(RuntimeError):
@@ -91,11 +92,26 @@ def daily_rows(symbol, start, end, kind):
 
 
 def without_split(gross):
-    """gross（今天 ÷ 昨天）接近 1/n 或 n 时视为拆股或合股，返回去掉拆股后的涨跌，否则返回 None。"""
-    n = max(1, round(1 / gross)) if gross < 1 else 1 / round(gross)
-    if n != 1 and abs(math.log(gross * n)) < (0.03 if gross < 1 else 0.06):
-        return gross * n - 1
-    return None
+    """gross（今天 ÷ 昨天）接近常见的 1/n 或 n 时视为拆股或合股，返回去掉拆股后的涨跌，否则返回 None。"""
+    n = min((n for s in SPLITS for n in (s, 1 / s)), key=lambda n: abs(math.log(gross * n)))
+    return gross * n - 1 if abs(math.log(gross * n)) < (0.03 if n > 1 else 0.06) else None
+
+
+def true_move(plain, full):
+    """原始价的涨跌 plain 和复权价的涨跌 full 相差很大时，判断当天真实的涨跌；复权价无效时 full 为 None。
+
+    原始价大跳而复权价正常，是拆股或分拆：倍数由两者之比确定，接近整数就按整数算，否则用复权价。
+    不能只看原始价猜倍数：1 拆 20 当天跌 2.5%，看起来更像 1 拆 21。
+    其余情况是其中一套价格出错，取幅度最小的解释。
+    """
+    if full is not None and abs(full) < 0.5 and not 0.7 < 1 + plain < 1.43:
+        ratio = (1 + full) / (1 + plain)
+        n = round(ratio) if ratio > 1 else 1 / round(1 / ratio)
+        if n != 1 and abs(ratio / n - 1) < 0.01:
+            return (1 + plain) * n - 1
+        if abs(full) <= 0.15:
+            return full
+    return min((m for m in (plain, without_split(1 + plain), full) if m is not None), key=abs)
 
 
 def repaired(adjusted, raw):
@@ -117,7 +133,7 @@ def repaired(adjusted, raw):
         if full is not None and abs(full - plain) <= 0.15:
             move = full if trusted else plain
         else:
-            move = min((m for m in (plain, without_split(1 + plain), full) if m is not None), key=abs)
+            move = true_move(plain, full)
         price /= 1 + move
     return [*([(days[0], price)] if days else []), *reversed(out)]
 

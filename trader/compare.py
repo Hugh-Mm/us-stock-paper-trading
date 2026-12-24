@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import market, rules
+from . import freeze, market, rules
 from .run import ROOT, load, save
 
 START, BENCHMARK, COST = 10000.0, "QQQ", 0.0007  # 单边手续费加滑点
@@ -111,37 +111,53 @@ def value(book, prices):
     return book["cash"] + sum(p["qty"] * prices.get(s, p["last"]) for s, p in book["positions"].items())
 
 
-def split_factor(recorded, previous):
-    """行情里的昨收正好是记录价的 1/n 或 n 倍时，返回股数要乘的倍数，否则返回 1。范围收得很窄，免得把真的暴跌当成拆股。"""
-    for n in (1.5, 2, 3, 4, 5, 6, 7, 8, 10, 12, 15, 20, 25, 30, 40, 50):
-        if min(abs(recorded / previous / n - 1), abs(recorded / previous * n - 1)) < 0.005:
-            return recorded / previous
-    return 1
+def resize(p, factor):
+    """除权：股数乘以 factor，价格除以 factor，市值不变。"""
+    p["qty"], p["entry"], p["last"] = p["qty"] * factor, p["entry"] / factor, p["last"] / factor
 
 
-def adjust(book, closes, quotes):
-    """按复权价修正股数：拆股和分红都会让同一天的复权收盘价变小，股数按比例增加（分红视为再投资）。"""
+def adjust(book, closes):
+    """按复权价修正股数：拆股和分红都会让同一天的复权收盘价变小，股数按比例增加（分红视为再投资）。
+
+    刚调过仓的股票没有参照价（close 是 None），等调仓当天收盘后再记：当天除权的话，成交价已经是除权后的，不能再修正一次。
+    调仓当天的分红和分拆属于调仓前的持股（owed），等复权价出来后折成现金补上。
+    """
     for symbol, p in book["positions"].items():
         rows = dict(closes.get(symbol, []))
-        if p["day"] in rows and rows[p["day"]] > 0:
-            factor = p["close"] / rows[p["day"]]
-            p["qty"], p["entry"] = p["qty"] * factor, p["entry"] / factor
-            p["day"], p["close"] = max(rows), rows[max(rows)]
-        # 除权当天复权价可能还没更新：昨收和记录的收盘价正好差整数倍才是拆股；分红幅度小，等复权价更新
-        if symbol in quotes and (factor := split_factor(p["close"], quotes[symbol][1])) != 1:
-            p["qty"], p["entry"], p["close"] = p["qty"] * factor, p["entry"] / factor, quotes[symbol][1]
+        last = max(rows, default="")
+        if last >= p["day"]:
+            if p["close"] and p["day"] in rows:
+                resize(p, p["close"] / rows[p["day"]])
+            p["day"], p["close"] = last, rows[last]
+    for symbol, (qty, day, close) in list(book.get("owed", {}).items()):
+        rows = dict(closes.get(symbol, []))
+        if day in rows and max(rows) > day:
+            book["cash"] += qty * (close / rows[day] - 1) * rows[min(d for d in rows if d > day)]
+            del book["owed"][symbol]
 
 
-def rebalance(book, weights, quotes, closes, now_ms):
-    """调到 weights 里的比例，剩下的留现金。成本按买卖差额计。"""
-    prices = {s: q[0] for s, q in quotes.items()}
-    total, held = value(book, prices), book["positions"]
-    turnover = sum(abs(total * weights.get(s, 0) - held.get(s, {"qty": 0})["qty"] * prices.get(s, 0)) for s in {*held, *weights})
+def split_today(book, quotes, today):
+    """每天第一轮检查今天有没有拆股，不等复权价更新。
+
+    上次记录的价格和行情里的昨收本来只差几个小时的涨跌，差了整数倍就是拆股或合股。分红幅度小，等复权价更新。
+    """
+    for symbol, p in book["positions"].items():
+        if symbol in quotes:
+            ratio = p["last"] / quotes[symbol][1]
+            n = min((1.5, *market.SPLITS, *(1 / s for s in market.SPLITS)), key=lambda n: abs(ratio / n - 1))
+            if abs(ratio / n - 1) < 0.03:
+                resize(p, n)
+                p["day"], p["close"] = today, None
+
+
+def rebalance(book, weights, quotes, now_ms):
+    """调到 weights 里的比例，剩下的留现金。成本按买卖差额计。被收购或退市后没有报价的，按最后价格换成现金。"""
+    held, today = book["positions"], datetime.fromtimestamp(now_ms / 1000, market.NEW_YORK).date().isoformat()
+    prices = {**{s: p["last"] for s, p in held.items()}, **{s: q[0] for s, q in quotes.items()}}
+    total = value(book, prices)
+    turnover = sum(abs(total * weights.get(s, 0) - held.get(s, {"qty": 0})["qty"] * prices[s]) for s in {*held, *weights})
     total, trades, after = total - COST * turnover * 1.01, [], {}
     for symbol in sorted({*held, *weights}):
-        if symbol not in prices:  # 停牌或退市：没有报价就先不动
-            after[symbol] = held[symbol]
-            continue
         old = held.get(symbol, {"qty": 0.0, "entry": 0.0})
         price = prices[symbol]
         want = total * weights.get(symbol, 0) / price
@@ -149,11 +165,11 @@ def rebalance(book, weights, quotes, closes, now_ms):
         book["cash"] -= delta * price + abs(delta) * price * COST
         if want:
             entry = (old["qty"] * old["entry"] + delta * price) / want if delta > 0 else old["entry"]
-            day, close = closes[symbol][-1]
-            after[symbol] = {"qty": want, "entry": entry, "day": day, "close": close, "last": price}
+            after[symbol] = {"qty": want, "entry": entry, "day": today, "close": None, "last": price}
         if abs(delta) * price >= 1:
             trades.append([now_ms, symbol, round(delta, 4), price])
     book["positions"] = after
+    book["owed"] = {s: [p["qty"], p["day"], p["close"]] for s, p in held.items() if p["close"]}
     return trades
 
 
@@ -214,24 +230,25 @@ def read_fear(state, now, source):
         try:
             state["fear"] = source.fear(day)
         except (OSError, ValueError) as exc:
-            state["notes"].append(f"恐慌指数没有取到，攻守组合暂不调整：{exc}")
-            return False
+            state["notes"].append(f"恐慌指数没有取到：{exc}")
+            if not state.get("fear"):
+                return False
     fresh = state["fear"][0] >= day
     late = now.astimezone(market.NEW_YORK).hour >= 13 and state["fear"][0] >= (datetime.fromisoformat(day) - timedelta(days=5)).date().isoformat()
     return fresh or late
 
 
-def update_safe(state, today, quotes, closes, now_ms):
+def update_safe(state, today, quotes, now_ms):
     """攻守组合：换月，或者满仓和空仓切换时调仓。要等求稳、追热当期都调完。"""
     book, books, now = state["books"]["safe"], state["books"], safe_period(state, today)
     if book["period"] == now or any(books[k]["period"] != period(k, today) for k in SAFE):
         return
     weights = {} if braking(state) else safe_weights(books, quotes)
-    ready = {s: w for s, w in weights.items() if s in quotes and s in closes}
-    if len(ready) < 0.9 * len(weights):
-        state["notes"].append(f"攻守组合：只取到 {len(ready)}/{len(weights)} 只的数据，推迟到下一轮调仓")
+    ready = {s: w for s, w in weights.items() if s in quotes}  # 没有报价的多半已经退市，它的份额留现金
+    if len(ready) < 0.8 * len(weights):
+        state["notes"].append(f"攻守组合：只取到 {len(ready)}/{len(weights)} 只的报价，推迟到下一轮调仓")
         return
-    book["trades"] = (book["trades"] + rebalance(book, ready, quotes, closes, now_ms))[-400:]
+    book["trades"] = (book["trades"] + rebalance(book, ready, quotes, now_ms))[-400:]
     book["period"], book["signal"] = now, state["trend"][0]
 
 
@@ -245,10 +262,21 @@ def upgrade(state):
             state["history"] = [[*row, START] for row in state["history"]]
 
 
+def read_members(state, today, source):
+    """当天的成分名单；取不到就沿用上次的，免得名单网站出问题时账户停摆。"""
+    try:
+        state["universe"] = source.members(today)
+    except market.MarketError as exc:
+        if not state.get("universe"):
+            raise
+        state["notes"].append(f"{exc}，沿用上次的名单")
+    return state["universe"]
+
+
 def step(state, now, source):
     """推进一轮，直接修改 state；休市时返回 False。"""
     now_ms, today = int(now.timestamp() * 1000), now.astimezone(market.NEW_YORK).date().isoformat()
-    held = {s for b in state["books"].values() for s in b["positions"]}
+    held = {s for b in state["books"].values() for s in {*b["positions"], *b.get("owed", {})}}
     head = source.quotes([BENCHMARK])
     if BENCHMARK not in head or not session_open(head[BENCHMARK], now):
         return False
@@ -256,15 +284,20 @@ def step(state, now, source):
     upgrade(state)
     due = [k for k, b in state["books"].items() if k != "safe" and b["period"] != period(k, today)]
     waiting = outdated(state, today) or safe_period(state, today) is None or state["fear"][0] < state["trend"][0] or state["books"]["safe"]["period"] != safe_period(state, today)
-    members = source.members(today) if due else []
+    members = read_members(state, today, source) if due else []
     quotes = source.quotes({*held, *members, BENCHMARK})
     closes = source.closes({*held, *members, BENCHMARK}, now) if due or waiting or state["adjusted"] != today else {}
     if closes:
         for book in state["books"].values():
-            adjust(book, closes, quotes)
+            adjust(book, closes)
         state["adjusted"] = today
         state["trend"] = trend(closes.get(BENCHMARK, [])) or state.get("trend")
-    if due:
+    if state["ts"] and datetime.fromtimestamp(state["ts"] / 1000, market.NEW_YORK).date().isoformat() < today:
+        for book in state["books"].values():
+            split_today(book, quotes, today)
+    if due and not closes:
+        state["notes"].append("日线没有取到，推迟到下一轮调仓")
+    elif due:
         last = max(rows[-1][0] for rows in closes.values())
         ready = [s for s in members if s in closes and s in quotes and closes[s][-1][0] == last]
         table = rules.facts({s: [c for _, c in closes[s]] for s in ready})
@@ -279,14 +312,14 @@ def step(state, now, source):
                 state["notes"].append(f"{NAMES.get(key, [key])[0]}：只取到 {count}/{len(members)} 只成分股的数据，推迟到下一轮调仓")
                 continue
             chosen, share = pick(key, table, dollars, book["positions"])
-            book["trades"] = (book["trades"] + rebalance(book, dict.fromkeys(chosen, share), quotes, closes, now_ms))[-400:]
+            book["trades"] = (book["trades"] + rebalance(book, dict.fromkeys(chosen, share), quotes, now_ms))[-400:]
             book["period"], book["signal"] = period(key, today), last
             if key != "qqq":
                 fact = lambda s: [round(table[s]["change"], 4), round(table[s]["volatility"] * 252 ** 0.5, 4), round(table[s]["rsi"], 1)] if s in table else [None] * 3
                 state["picks"][key] = [[s, *fact(s)] for s in chosen]
                 state["month"], state["signal"], state["members"] = today[:7], last, len(members)
     if closes and read_fear(state, now, source):
-        update_safe(state, today, quotes, closes, now_ms)
+        update_safe(state, today, quotes, now_ms)
     if not any(b["positions"] for b in state["books"].values()):
         return False
     row = [now_ms]
@@ -320,6 +353,7 @@ def main(path=ROOT / "docs" / "data" / "compare.json", now=None, source=None):
     if not step(state, now or datetime.now(timezone.utc), source or Source()):
         print("美股休市，本轮不记录")
         return
+    state["freeze"] = freeze.status()
     save(path, state)
     print("权益", {k: b["equity"] for k, b in state["books"].items()}, *state["notes"])
 

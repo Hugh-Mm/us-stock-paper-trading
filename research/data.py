@@ -3,9 +3,10 @@
 腾讯的两套价格都不能单独使用：
 - qfq（前复权）：部分股票用减法扣分红，早年价格会变成负数，个别拆股日期也标错。
 - hfq：实际是未复权的原始价，拆股日会出现假暴跌。
-所以平时用原始价算收益，只在除权日用 qfq 修正；两者差距过大时取绝对值最小的合理值。
+所以平时用原始价算收益，只在除权日用 qfq 修正；两者差距过大时由 trader/market.py 的 true_move 判断，和实盘是同一段代码。
 """
 import json
+import sys
 import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -15,6 +16,9 @@ import numpy as np
 import pandas as pd
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from trader.market import true_move  # noqa: E402
+
 CACHE = HERE / "cache"
 URL = "https://web.ifzq.gtimg.cn/appstock/app/usfqkline/get"
 END = "2026-12-21"
@@ -52,21 +56,16 @@ def load(kind, symbol):
     return frame[frame.close != 0]
 
 
-def without_split(gross):
-    """gross 接近 1/n 或 n 时视为拆股或合股，返回去掉拆股后的收益，否则返回 None。"""
-    n = max(1, round(1 / gross)) if gross < 1 else 1 / round(gross)
-    if n != 1 and abs(np.log(gross * n)) < (0.03 if gross < 1 else 0.06):
-        return gross * n - 1
-    return None
-
-
 # 代码后来被另一家公司使用，行情不是当年的成分股，整只不用
 WRONG_COMPANY = {"LLL", "VIP", "GENZ"}
 # 代码原来属于一只债券基金，复权价里是那只基金的分红
 OTHER_DIVIDENDS = {"BNY"}
 # 分拆、换股合并、派发另一类股票或巨额特别股息当天的价格跳变，不是涨跌
 CORPORATE_ACTIONS = {("NWSA", "2013-07-01"), ("LMCA", "2014-07-24"), ("LMCK", "2016-04-18"), ("CSC", "2015-11-30"),
-                     ("GEN", "2020-02-03"), ("PLD", "2011-06-03"), ("EVHC", "2016-12-02")}
+                     ("GEN", "2020-02-03"), ("PLD", "2011-06-03"), ("EVHC", "2016-12-02"), ("ITT", "2011-11-01"),
+                     ("LMCA", "2016-04-18"), ("IR", "2020-03-02"), ("QRTEA", "2020-09-15")}
+# 两套价格都没有修正的 1 拆 2。逐个核实过；其余两套价格都大跌的日子是真的暴跌（例如 2023 年的 FRC）
+MISSED_SPLITS = {("COHR", "2011-06-27"), ("UA", "2012-07-10"), ("GOOG", "2014-04-03"), ("UA", "2014-04-15"), ("UA", "2016-04-08")}
 
 
 def add_dividends(plain, a, adjusted, raw):
@@ -112,14 +111,10 @@ def clean(symbol, calendar):
     gap = (a - b).abs()
     result = b.copy() if symbol in OTHER_DIVIDENDS else add_dividends(b, a, adjusted, raw)
     for day in result.index[gap > 0.15]:
-        options = [b[day], without_split(1 + b[day])]
-        if adjusted.close[day] > 0 and adjusted.close.shift()[day] > 0:
-            options.append(a[day])
-        result[day] = min((x for x in options if x is not None), key=abs)
-    for day in result.index[(result < -0.3) & (gap <= 0.15)]:
-        fixed = without_split(1 + b[day])
-        if fixed is not None:
-            result[day] = fixed
+        result[day] = true_move(b[day], a[day] if adjusted.close[day] > 0 and adjusted.close.shift()[day] > 0 else None)
+    for name, day in MISSED_SPLITS:
+        if name == symbol and day in result.index:
+            result[day] = (1 + b[day]) * 2 - 1
     for name, day in CORPORATE_ACTIONS:
         if name == symbol and day in result.index:
             result[day] = 0.0

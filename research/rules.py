@@ -105,6 +105,12 @@ def main():
     monthly = pd.DataFrame({k: c.groupby(c.index.str[:7]).last().pct_change() for k, c in curves.items()}).dropna()
     print("月收益相关\n", monthly[[*rules.RULES, "qqq"]].corr().round(2).to_string())
     gap = {k: monthly[k] - monthly["qqq"] for k in rules.RULES}
+    print("多少算正常（任意一天起步，八成的时候落在两头之间）")
+    spread = lambda x: "～".join(f"{x.quantile(p) * 100:+.0f}" for p in (0.1, 0.9))
+    for k in [*rules.RULES, *rules.VARIANTS, "safe", "qqq"]:
+        half, year = ((ahead(curves[k], d) - ahead(base, d)).dropna() for d in (126, 252))
+        drop = curves[k].rolling(127).apply(lambda v: (v / np.maximum.accumulate(v) - 1).min(), raw=True)
+        print(f"  {names[k]}：比 QQQ 半年 {spread(half)} 点、一年 {spread(year)} 点（落后超过 15 点的有 {(year < -0.15).mean():.0%}）；半年内最大回撤 中位 {drop.median():.0%}、最差一成 {drop.quantile(0.1):.0%}")
     print("对 QQQ 月超额 t", {k: round(float(g.mean() / g.std() * len(g) ** 0.5), 2) for k, g in gap.items()}, "年化跟踪差", {k: f"{g.std() * 12 ** .5:.0%}" for k, g in gap.items()})
     (HERE.parent / "docs" / "data" / "rules.json").write_text(json.dumps({"through": r.index[-1], "rows": rows}, ensure_ascii=False), "utf-8")
     print("最近一次", {k: list(v.items())[-1] for k, v in held.items()})

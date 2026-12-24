@@ -5,6 +5,8 @@
 """
 import math
 
+from .market import SPLITS
+
 
 def new_state(cash, now_ms):
     return {"start_cash": cash, "started": now_ms, "cash": cash, "positions": {}, "fees": 0.0,
@@ -18,6 +20,24 @@ def unrealized(state, mids):
 
 def equity(state, mids):
     return state["cash"] + unrealized(state, mids)
+
+
+def split(state, mids):
+    """价格和上一轮差了整数倍就是拆股或合股，OKX 会按比例调整合约：股数、成本价和对照的起始价一起改，权益不变。
+
+    这几只大公司和指数基金不会在两轮之间真的跌掉四成，所以容许一成左右的涨跌。
+    """
+    for symbol, before in state.get("prices", {}).items():
+        if symbol not in mids:
+            continue
+        n = min((n for s in SPLITS for n in (s, 1 / s)), key=lambda n: abs(math.log(before / mids[symbol] / n)))
+        if abs(math.log(before / mids[symbol] / n)) < 0.12:
+            if symbol in state["benchmark"]:
+                state["benchmark"][symbol] /= n
+            if symbol in state["positions"]:
+                position = state["positions"][symbol]
+                position["qty"], position["entry"] = round(position["qty"] * n, 8), position["entry"] / n
+    state["prices"] = dict(mids)
 
 
 def apply_funding(state, symbol, events, price):

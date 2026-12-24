@@ -95,7 +95,8 @@ li + li { margin-top: 6px; }
       <li>“攻守组合”是求稳、追热各一半，只用股票和现金。QQQ 收盘低于 200 日线、恐慌指数 VIX 又在 20～30 之间时，下一个交易日全部换成现金，其余时间满仓。它在 12 月 23 日由“稳健组合”改来，不再持有黄金和国债，之前的曲线保留。</li>
       <li>每月第一个交易日调仓一次，“追热”只在每年 1 月第一个交易日换（“买回调”已持有的跌出前 20 名才卖，这一条在起步当天、第一次调仓前补上），按真实美股价格成交，单边成本 0.07%；拆股自动修正，分红视为再投资。</li>
       <li>对照是同时买入并一直持有 QQQ。先看收益有没有超过它，再看最大回撤；“攻守组合”主要看回撤是不是更小。</li>
-      <li>满 6 个月看一次，满 12 个月下结论。落后 QQQ 超过 15 个百分点，或回撤超过历史最大值的规则淘汰。</li>
+      <li>满 6 个月看一次，满 12 个月下结论。落后 QQQ 超过 15 个百分点，或回撤超过历史最大值的规则淘汰。“求稳”历史上有四分之一的时候一年落后超过 15 点，单凭这一条不算失效。</li>
+      <li>规则 2026 年 12 月 24 日起冻结到 2027 年 6 月 22 日：只修错，不调参数，不加新账户。每次更新都会自动核对，和冻结时不一样就在页面顶部提示。</li>
     </ol>
   </section>
   <section class="card" id="past" hidden>
@@ -140,8 +141,11 @@ function showLive(s) {
   let focus = ours.includes("safe") ? "safe" : ours[0];
   const series = () => [focus, "qqq", ...ours.filter(k => k !== focus)].map(k => [name(k), k === focus ? "--s1" : k === "qqq" ? "--ink" : "--quiet", col(k)]);
   $("live").hidden = false;
-  $("updated").textContent = `更新于 ${minute(s.ts)}（北京时间）· 只在美股交易时间更新 · ${day(s.started)} 开始`;
-  if (s.notes.length) { $("notes").hidden = false; $("notes").replaceChildren(...s.notes.map(n => el("p", "⚠ " + n))); }
+  $("updated").textContent = `更新于 ${minute(s.ts)}（北京时间）· 只在美股交易时间更新 · ${day(s.started)} 开始` + (s.freeze ? ` · 规则冻结到 ${s.freeze.until}` : "");
+  const idle = Math.floor((Date.now() - s.ts) / 864e5), notes = [...s.notes];
+  if (s.freeze && s.freeze.changed.length) notes.unshift(`规则和冻结时不一样：${s.freeze.changed.join("、")}`);
+  if (idle >= 5) notes.unshift(`已经 ${idle} 天没有更新，请到 GitHub 的 Actions 页面查看运行情况。`);
+  if (notes.length) { $("notes").hidden = false; $("notes").replaceChildren(...notes.map(n => el("p", "⚠ " + n))); }
   // 后加入的账户只和它起步以后的 QQQ 比
   const behind = k => s.books.qqq.equity / (s.books[k].base || start) - 1;
   table("score", ["账户", "权益", "收益", "比 QQQ", "最大回撤"], keys.map(k => {

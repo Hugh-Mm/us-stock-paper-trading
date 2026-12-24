@@ -1,7 +1,7 @@
 import json
 import tempfile
 import unittest
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from trader import compare, market, rules
@@ -10,30 +10,48 @@ NOW = datetime(2026, 12, 22, 11, tzinfo=market.NEW_YORK)
 NAMES = [chr(65 + i // 26) + chr(65 + i % 26) for i in range(100)]
 
 
+WEEK = {d: i for i, d in enumerate(d.isoformat() for d in (date(2026, 1, 1) + timedelta(i) for i in range(500)) if d.weekday() < 5)}
+LAST = WEEK["2026-12-21"]
+
+
 class Fake:
-    """100 只股票，编号越大涨得越多；QQQ 不动。"""
+    """100 只股票，编号越大涨得越多，12 月 21 日以后停在 100；QQQ 默认不动。"""
 
     def __init__(self):
-        self.now, self.price, self.past_factor, self.last_close, self.missing, self.market = NOW, {}, {}, {}, set(), 0.0
-        self.vix, self.vix_day = 15.0, "2026-199"
+        self.now, self.price, self.last_close, self.missing, self.market = NOW, {}, {}, set(), 0.0
+        self.actions, self.late = {}, set()  # 除权：{股票: (除权日, 价格乘以多少)}；late 里的股票复权价没有更新
+        self.vix, self.vix_late, self.offline = 15.0, False, set()
 
     def members(self, day):
+        if "members" in self.offline:
+            raise market.MarketError("取不到纳指 100 成分名单")
         return NAMES
 
     def quotes(self, symbols):
-        stamp = self.now.strftime("%Y-%m-%d %H:%M:%S")
-        return {s: (self.price.get(s, 100.0), self.last_close.get(s, 100.0), stamp) for s in symbols if s not in self.missing}
+        today, stamp, out = self.now.date().isoformat(), self.now.strftime("%Y-%m-%d %H:%M:%S"), {}
+        for s in set(symbols) - self.missing:
+            day, factor = self.actions.get(s, ("9999", 1))
+            price = self.price.get(s, 100.0 * (factor if today >= day else 1))
+            out[s] = (price, self.last_close.get(s, price), stamp)
+        return out
 
     def closes(self, symbols, now):
-        out = {}
-        for s in symbols:
+        out, days = {}, [d for d in WEEK if d < now.date().isoformat()][-200:]
+        for s in set() if "closes" in self.offline else symbols:
             rise = self.market if s == "QQQ" else (NAMES.index(s) - 30) / 200 if s in NAMES else 0
-            rows = [100 / (1 + rise * (1 - i / 199)) * (1.01 if i % 2 else 1) for i in range(199)] + [100.0]
-            out[s] = [(f"2026-{i:03}", c * self.past_factor.get(s, 1)) for i, c in enumerate(rows)]
+            day, factor = self.actions.get(s, ("9999", 1))
+            known = days[-1] >= day and s not in self.late
+            out[s] = []
+            for d in days:
+                i = min(WEEK[d] - LAST + 199, 199)
+                close = 100 / (1 + rise * (1 - i / 199)) * (1.01 if i % 2 and i < 199 else 1)
+                out[s].append((d, close * (factor if d >= day or known else 1)))
         return out
 
     def fear(self, day):
-        return [self.vix_day, self.vix]
+        if "vix" in self.offline:
+            raise OSError("断线")
+        return [max(d for d in WEEK if d < day) if self.vix_late else day, self.vix]
 
     def dollars(self, symbols):
         return {s: 1000 - NAMES.index(s) for s in symbols}
@@ -41,7 +59,7 @@ class Fake:
 
 class RulesTest(unittest.TestCase):
     def table(self):
-        return rules.facts({s: [c for _, c in rows] for s, rows in Fake().closes(NAMES, None).items()})
+        return rules.facts({s: [c for _, c in rows] for s, rows in Fake().closes(NAMES, NOW).items()})
 
     def test_strong_takes_biggest_gainers(self):
         self.assertEqual(rules.choose("strong", self.table()), NAMES[:-11:-1])
@@ -134,30 +152,35 @@ class CompareTest(unittest.TestCase):
         count = len(book()["trades"])
         self.step(hours=1)
         self.assertEqual(len(book()["trades"]), count)
-        self.source.vix, self.state["fear"] = 25.0, None  # 大盘弱，恐慌中等：空仓
+        self.source.vix = 25.0  # 大盘弱，恐慌中等：空仓
         self.step(days=1)
         self.assertEqual(book()["positions"], {})
         self.assertAlmostEqual(book()["cash"] / 10000, 1.0, places=2)
-        self.source.vix, self.state["fear"] = 35.0, None  # 极度恐慌：买回
+        self.source.vix = 35.0  # 极度恐慌：买回
         self.step(days=2)
         self.assertAlmostEqual(self.share(*NAMES), 1.0, places=2)
         self.assertGreaterEqual(book()["cash"], 0)
-        self.source.market, self.source.vix, self.state["fear"] = 0.5, 25.0, None  # 大盘强：满仓
+        self.source.market, self.source.vix = 0.5, 25.0  # 大盘强：满仓
         self.step(days=6)
         self.assertAlmostEqual(self.share(*NAMES), 1.0, places=2)
 
     def test_safe_waits_for_vix(self):
-        self.source.vix_day = "2026-198"  # VIX 还没更新到 QQQ 的同一天
+        self.source.vix_late = True  # VIX 还没更新到 QQQ 的同一天
         self.step()
         self.assertEqual(self.state["books"]["safe"]["positions"], {})
         self.assertEqual(len(self.state["books"]["strong"]["positions"]), 10)
-        self.source.vix_day = "2026-199"
-        self.step(hours=1)
+        self.step(hours=2)  # 下午 1 点还没等到，用最近的
         self.assertGreater(self.share(*NAMES), 0.99)
+        self.source.offline = {"vix"}  # 完全连不上时，5 天内的旧值也能用
+        self.state["books"]["safe"]["period"] = None
+        self.step(days=1)
+        self.assertIsNone(self.state["books"]["safe"]["period"])
+        self.step(days=1, hours=2)
+        self.assertEqual(self.state["books"]["safe"]["period"], "2026-12 满仓")
 
     def test_safe_sells_old_gold_and_bonds(self):
         self.step()
-        old = {"qty": 20.0, "entry": 100.0, "day": "2026-199", "close": 100.0, "last": 100.0}
+        old = {"qty": 20.0, "entry": 100.0, "day": "2026-12-21", "close": 100.0, "last": 100.0}
         self.state["books"]["safe"].update(cash=6000.0, period="2026-12 下", positions={"GLD": dict(old), "IEF": dict(old)})
         self.step(hours=1)
         self.assertEqual(self.share("GLD", "IEF"), 0)
@@ -176,27 +199,86 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(self.state["books"]["strong"]["base"], 10000)
         self.assertAlmostEqual(self.state["books"]["safe"]["base"], 9993, delta=0.2)  # 加入时 QQQ 账户的权益
 
+    def equity(self):
+        return self.state["books"]["strong"]["equity"]
+
     def test_split_does_not_change_equity(self):
+        for ex, feed_is_late in (("2026-12-22", False), ("2026-12-22", True), ("2026-12-23", False), ("2026-12-23", True)):
+            with self.subTest(ex=ex, feed_is_late=feed_is_late):  # 12 月 22 日是买入当天
+                self.setUp()
+                self.source.actions[NAMES[-1]] = (ex, 0.1)  # 1 拆 10
+                self.source.late = {NAMES[-1]} if feed_is_late else set()  # 复权价有时一直不修正
+                self.step()
+                before = self.equity()
+                for days in (1, 2, 3):
+                    self.step(days=days)
+                    self.step(days=days, hours=3)
+                    self.assertAlmostEqual(self.equity(), before, places=1)
+
+    def test_split_is_caught_after_a_missed_day(self):
+        self.source.actions[NAMES[-1]] = ("2026-12-23", 0.05)
         self.step()
-        name = NAMES[-1]
-        before = self.state["books"]["strong"]["equity"]
-        self.source.price[name], self.source.last_close[name] = 10.0, 10.0  # 1 拆 10，复权价还没更新
+        before = self.equity()
+        self.step(days=2)  # 拆股当天没有运行
+        self.assertAlmostEqual(self.equity(), before, places=1)
+
+    def test_spin_off_on_the_day_of_purchase(self):
+        self.source.actions[NAMES[-1]] = ("2026-12-22", 0.46)  # 买入价已经是分拆后的，第二天不能再修正
+        self.step()
+        before = self.equity()
         self.step(days=1)
-        self.assertAlmostEqual(self.state["books"]["strong"]["equity"], before, places=1)
-        self.source.past_factor[name] = 0.1  # 第二天复权价更新，不能重复修正
         self.step(days=2)
-        self.assertAlmostEqual(self.state["books"]["strong"]["equity"], before, places=1)
+        self.assertAlmostEqual(self.equity(), before, places=1)
+
+    def test_spin_off_on_rebalance_day_belongs_to_old_shares(self):
+        self.step()
+        before, strong = self.equity(), self.state["books"]["strong"]
+        for factor, kept in ((0.46, True), (0.46, False), (0.98, True)):  # 分拆或分红；调仓后继续持有或卖掉
+            with self.subTest(factor=factor, kept=kept):
+                state = json.dumps(self.state)
+                self.source.actions[NAMES[-1]] = ("2027-01-04", factor)
+                if not kept:
+                    strong["positions"]["ZZ"] = strong["positions"].pop(NAMES[-1])
+                    self.source.actions["ZZ"] = self.source.actions.pop(NAMES[-1])
+                self.step(days=13)
+                self.step(days=14)
+                self.assertAlmostEqual(self.equity(), before, delta=2)
+                self.assertEqual(self.state["books"]["strong"]["owed"], {})
+                self.state, self.source.actions = json.loads(state), {}
+                strong = self.state["books"]["strong"]
 
     def test_real_crash_is_not_a_split(self):
         self.step()
-        name = NAMES[-1]
-        before = self.state["books"]["strong"]["positions"][name]["qty"]
-        self.source.price[name], self.source.last_close[name] = 62.0, 62.0  # 昨天真跌了 38%，日线还没更新
+        book, name = self.state["books"]["strong"], NAMES[-1]
+        before = book["positions"][name]["qty"]
+        for day, price, previous in ((1, 62.0, 62.0), (1, 30.0, 62.0), (2, 45.0, 45.0)):  # 昨天收盘前真跌了 38%，今天又跌一半，明天再涨五成
+            self.source.price[name], self.source.last_close[name] = price, previous
+            self.step(days=day)
+            self.step(days=day, hours=1)
+            self.assertEqual(book["positions"][name]["qty"], before)
+
+    def test_delisted_stock_becomes_cash_at_next_rebalance(self):
+        self.step()
+        self.source.missing = {NAMES[-1], NAMES[0]}  # 一只在追强里，一只在追热里
         self.step(days=1)
-        self.assertEqual(self.state["books"]["strong"]["positions"][name]["qty"], before)
-        self.assertAlmostEqual(compare.split_factor(150.0, 100.0), 1.5)  # 3 拆 2
-        self.assertAlmostEqual(compare.split_factor(10.0, 80.0), 0.125)  # 8 合 1
-        self.assertEqual(compare.split_factor(100.0, 61.0), 1)
+        self.assertAlmostEqual(self.equity(), 9993, delta=0.2)
+        self.assertIn(NAMES[-1], self.state["books"]["strong"]["positions"])
+        self.step(days=13)
+        for key, book in self.state["books"].items():
+            self.assertFalse(self.source.missing & set(book["positions"]))
+            self.assertTrue(0 <= book["cash"] < 0.01 * book["equity"], (key, book["cash"]))
+        self.assertAlmostEqual(self.equity(), 9991.6, delta=0.3)
+
+    def test_outages_do_not_stop_the_accounts(self):
+        self.step()
+        self.source.offline = {"closes"}  # 月初日线断线：照常记录权益，恢复后再调仓
+        self.assertTrue(self.step(days=13))
+        self.assertEqual(self.state["month"], "2026-12")
+        self.assertTrue(self.state["notes"])
+        self.source.offline = {"members"}  # 名单网站断线：沿用上次的名单
+        self.step(days=13, hours=1)
+        self.assertEqual(self.state["month"], "2027-01")
+        self.assertIn("沿用上次的名单", self.state["notes"][0])
 
     def test_average_is_fetched_again_until_current(self):
         self.step()
@@ -211,8 +293,9 @@ class CompareTest(unittest.TestCase):
         self.step()
         name = NAMES[-1]
         before = self.state["books"]["strong"]["positions"][name]["qty"]
-        self.source.past_factor[name] = 0.98
+        self.source.actions[name] = ("2026-12-23", 0.98)
         self.step(days=1)
+        self.step(days=2)
         self.assertAlmostEqual(self.state["books"]["strong"]["positions"][name]["qty"], before / 0.98)
 
     def test_missing_data_postpones_and_missing_quote_keeps_value(self):

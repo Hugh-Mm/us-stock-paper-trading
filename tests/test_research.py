@@ -2,6 +2,7 @@
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 try:
     import numpy as np
@@ -63,9 +64,15 @@ class DividendTest(unittest.TestCase):
 
 class SplitTest(unittest.TestCase):
     def test_split_is_removed_and_crash_is_kept(self):
-        self.assertAlmostEqual(data.without_split(0.1015), 0.015)
-        self.assertIsNone(data.without_split(0.62))
-        self.assertIsNone(data.without_split(1.0))
+        """两套价格一起跌 49%：在核实过的名单里才算拆股，否则是真的暴跌。"""
+        days = pd.bdate_range("2023-01-02", periods=120).strftime("%Y-%m-%d")
+        close = pd.Series(100 * (1 + np.sin(np.arange(120)) / 100), days)
+        close.iloc[80:] *= 0.51
+        table = pd.DataFrame({"open": close, "close": close, "volume": 1e6})
+        with patch.object(data, "load", lambda kind, symbol: table):
+            self.assertAlmostEqual(data.clean("XYZ", close.index)["returns"].iloc[80], close.iloc[80] / close.iloc[79] - 1)
+            with patch.object(data, "MISSED_SPLITS", {("XYZ", days[80])}):
+                self.assertAlmostEqual(data.clean("XYZ", close.index)["returns"].iloc[80], 2 * close.iloc[80] / close.iloc[79] - 1)
 
 
 if __name__ == "__main__":
