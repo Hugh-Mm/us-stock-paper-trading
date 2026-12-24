@@ -1,9 +1,10 @@
 """QQQ 和 SPY 的买点：买点之后涨多少，以及拿现金等买点和有钱就买相比谁赚得多。用法：python research/buypoints.py
 
-QQQ：2010 年前用纳指 100（不含股息，影响很小），之后用 QQQ 复权价；SPY：1993 年前用标普 500（不含股息），之后用 SPY 复权价。
+QQQ：2011 年前用纳指 100（不含股息，影响很小），之后用 QQQ；SPY：1993 年前用标普 500 加公开的股息率，之后用 SPY。都含股息。
 现金按 3 个月美国国债计息。信号收盘后产生，下一个交易日收盘买入。
 """
 import json
+import time
 import urllib.request
 import warnings
 from concurrent.futures import ThreadPoolExecutor
@@ -11,23 +12,40 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import pandas as pd
 
-from data import CACHE, URL
+from data import CACHE, URL, add_dividends
 from oil import fred
 
 warnings.filterwarnings("ignore")
 
 
-def tencent(code, first):
-    path = CACHE / "fred" / f"{code.replace('.', '_')}.csv"
-    if not path.exists():
-        def year(y):
-            with urllib.request.urlopen(f"{URL}?param={code},day,{y}-01-01,{y}-12-31,300,qfq", timeout=30) as r:
-                d = json.load(r)["data"].get(code, {})
-            return {x[0]: float(x[2]) for x in d.get("qfqday") or d.get("day") or [] if x[0][:4] == str(y)}
-        with ThreadPoolExecutor(6) as pool:
-            rows = {k: v for part in pool.map(year, range(first, 2027)) for k, v in part.items()}
-        pd.Series(rows).sort_index().to_csv(path)
-    return pd.read_csv(path, index_col=0).iloc[:, 0]
+def tencent(code, first, dividends=True):
+    """腾讯日线的收盘净值（含股息，起点为 1），支持美股、港股和 A 股代码。早年的复权价会放大涨跌，所以股息要和原始价对照着找。指数没有股息。"""
+    def yearly(kind):
+        path = CACHE / "fred" / f"{code.replace('.', '_')}_{kind}.csv"
+        if not path.exists():
+            url = URL.replace("usfqkline", {"us": "usfqkline", "hk": "hkfqkline"}.get(code[:2], "fqkline"))
+
+            def year(y):
+                for attempt in range(5):
+                    try:
+                        with urllib.request.urlopen(f"{url}?param={code},day,{y}-01-01,{y}-12-31,320,{kind}", timeout=30) as r:
+                            d = json.load(r)["data"]
+                        d = d.get(code, {}) if isinstance(d, dict) else {}
+                        return {x[0]: float(x[2]) for x in d.get(kind + "day") or d.get("day") or [] if x[0][:4] == str(y)}
+                    except (OSError, ValueError):
+                        time.sleep(1 + 2 * attempt)  # 请求太密时会暂时拒绝
+                raise RuntimeError(f"下载失败：{code} {y}")
+            with ThreadPoolExecutor(4) as pool:
+                rows = {k: v for part in pool.map(year, range(first, 2027)) for k, v in part.items()}
+            path.parent.mkdir(exist_ok=True)
+            pd.Series(rows).sort_index().to_csv(path)
+        return pd.read_csv(path, index_col=0).iloc[:, 0].rename("close").to_frame()
+    raw = yearly("hfq")
+    r = raw.close.pct_change()
+    if dividends:
+        adjusted = yearly("qfq").reindex(raw.index)
+        r = add_dividends(r, adjusted.close.pct_change(fill_method=None), adjusted, raw)
+    return (1 + r.fillna(0)).cumprod()
 
 
 def chain(old, new):
@@ -36,6 +54,19 @@ def chain(old, new):
     fresh = new.pct_change().dropna()
     r = pd.concat([r[r.index < fresh.index[0]], fresh])
     return (1 + r.fillna(0)).cumprod()
+
+
+def qqq():
+    """2011 年前用不含股息的纳指 100（股息很少），之后用含股息的 QQQ。"""
+    return chain(fred("NASDAQ100"), tencent("usQQQ.OQ", 2010))
+
+
+def spy():
+    """1993 年前用标普 500 加上当年公开的股息收益率，之后用含股息的 SPY。"""
+    paid = {"1986": 0.0353, "1987": 0.0316, "1988": 0.0375, "1989": 0.0349, "1990": 0.0370, "1991": 0.0329, "1992": 0.0303}
+    price = tencent("us.INX", 1986, dividends=False)
+    r = price.pct_change().fillna(0) + pd.Series(price.index.str[:4], price.index).map(paid).fillna(0) / 252
+    return chain((1 + r).cumprod(), tencent("usSPY.AM", 1993))
 
 
 def signals(p, vix):
@@ -102,8 +133,7 @@ def lumps(p, cash, flags, now, days):
 
 
 def main():
-    ndx, spx = fred("NASDAQ100"), tencent("us.INX", 1986)
-    funds = {"QQQ": chain(ndx, tencent("usQQQ.OQ", 2010)), "SPY": chain(spx, tencent("usSPY.AM", 1993))}
+    funds = {"QQQ": qqq(), "SPY": spy()}
     days = funds["QQQ"].index.intersection(funds["SPY"].index)
     funds = {k: v.reindex(days) for k, v in funds.items()}
     vix, bill = fred("VIXCLS"), fred("DTB3").reindex(days).ffill() / 100

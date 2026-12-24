@@ -1,5 +1,6 @@
 """行情来源：OKX 公开接口（成交价、资金费率）和腾讯美股日线（选股信号）。都不需要密钥。"""
 import json
+import math
 import time
 import urllib.error
 import urllib.request
@@ -80,29 +81,61 @@ def last_complete_day(now):
     return ny.date().isoformat()
 
 
+def daily_rows(symbol, start, end, kind):
+    """腾讯日线 {日期: (收盘价, 成交量)}。kind：qfq 是前复权价；hfq 实际返回未复权的原始价。单次最多约一年。"""
+    code = f"us{symbol}.{EXCHANGE.get(symbol, 'OQ')}"
+    data = get_json(f"{TENCENT}?param={code},day,{start},{end},300,{kind}").get("data")
+    entry = data.get(code, {}) if isinstance(data, dict) else {}
+    rows = entry.get(f"{kind}day") or entry.get("day") or []
+    return {r[0]: (float(r[2]), float(r[5])) for r in rows if start <= r[0] <= end}
+
+
+def without_split(gross):
+    """gross（今天 ÷ 昨天）接近 1/n 或 n 时视为拆股或合股，返回去掉拆股后的涨跌，否则返回 None。"""
+    n = max(1, round(1 / gross)) if gross < 1 else 1 / round(gross)
+    if n != 1 and abs(math.log(gross * n)) < (0.03 if gross < 1 else 0.06):
+        return gross * n - 1
+    return None
+
+
+def repaired(adjusted, raw):
+    """两套价格互相核对，返回连续的复权收盘价 [(日期, 价格)]，最后一天等于原始收盘价。
+
+    复权价偶尔会整段出错（出现过负数），原始价遇到拆股会假暴跌，所以都不能单独用。
+    平时两者当天的涨跌几乎相同，用复权价（含股息）；相差太大时，在几种解释里取幅度最小的。
+    """
+    days = sorted(d for d in set(adjusted) & set(raw) if raw[d][0] > 0)
+    moves, odd = [], 0
+    for before, day in zip(days, days[1:]):
+        plain = raw[day][0] / raw[before][0] - 1
+        full = adjusted[day][0] / adjusted[before][0] - 1 if min(adjusted[day][0], adjusted[before][0]) > 0 else None
+        odd += full is None or 0.006 + 0.0125 / adjusted[before][0] < abs(full - plain) <= 0.15
+        moves.append((plain, full))
+    trusted, price, out = odd <= 0.08 * len(moves), raw[days[-1]][0] if days else 0, []
+    for day, (plain, full) in zip(reversed(days[1:]), reversed(moves)):
+        out.append((day, price))
+        if full is not None and abs(full - plain) <= 0.15:
+            move = full if trusted else plain
+        else:
+            move = min((m for m in (plain, without_split(1 + plain), full) if m is not None), key=abs)
+        price /= 1 + move
+    return [*([(days[0], price)] if days else []), *reversed(out)]
+
+
 def daily_closes(symbol, start, end):
-    """前复权收盘价，返回 [(日期, 收盘价)]，升序。单次请求最多约一年。"""
-    code = f"us{symbol}.{EXCHANGE.get(symbol, 'OQ')}"
-    data = get_json(f"{TENCENT}?param={code},day,{start},{end},300,qfq").get("data")
-    entry = data.get(code, {}) if isinstance(data, dict) else {}
-    rows = entry.get("qfqday") or entry.get("day") or []
-    return [(r[0], float(r[2])) for r in rows if start <= r[0] <= end]
+    """核对过的复权收盘价，升序。"""
+    return repaired(daily_rows(symbol, start, end, "qfq"), daily_rows(symbol, start, end, "hfq"))
 
 
-def dollar_volume(symbol, now, days=21):
-    """近 days 个交易日的平均成交额（美元）。"""
+def recent_history(symbol, now, days=21):
+    """近一年核对过的复权收盘价，和近 days 个交易日的平均成交额（美元，用原始价计算；不足 days 天时为 None）。"""
     end = last_complete_day(now)
-    start = (datetime.fromisoformat(end) - timedelta(days=60)).date().isoformat()
-    code = f"us{symbol}.{EXCHANGE.get(symbol, 'OQ')}"
-    data = get_json(f"{TENCENT}?param={code},day,{start},{end},60,qfq").get("data")
-    entry = data.get(code, {}) if isinstance(data, dict) else {}
-    rows = [r for r in entry.get("qfqday") or entry.get("day") or [] if r[0] <= end][-days:]
-    if len(rows) < days:
-        raise MarketError(f"{symbol} 成交额数据不足")
-    return sum(float(r[2]) * float(r[5]) for r in rows) / len(rows)
+    start = (datetime.fromisoformat(end) - timedelta(days=330)).date().isoformat()
+    raw = daily_rows(symbol, start, end, "hfq")
+    last = [raw[d] for d in sorted(raw)][-days:]
+    dollars = sum(price * volume for price, volume in last) / days if len(last) == days else None
+    return repaired(daily_rows(symbol, start, end, "qfq"), raw), dollars
 
 
 def recent_closes(symbol, now):
-    end = last_complete_day(now)
-    start = (datetime.fromisoformat(end) - timedelta(days=330)).date().isoformat()
-    return daily_closes(symbol, start, end)
+    return recent_history(symbol, now)[0]

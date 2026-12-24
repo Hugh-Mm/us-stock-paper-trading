@@ -35,7 +35,7 @@ class Fake:
     def fear(self, day):
         return [self.vix_day, self.vix]
 
-    def dollars(self, symbols, now):
+    def dollars(self, symbols):
         return {s: 1000 - NAMES.index(s) for s in symbols}
 
 
@@ -178,6 +178,26 @@ class CompareTest(unittest.TestCase):
         self.source.past_factor[name] = 0.1  # 第二天复权价更新，不能重复修正
         self.step(days=2)
         self.assertAlmostEqual(self.state["books"]["strong"]["equity"], before, places=1)
+
+    def test_real_crash_is_not_a_split(self):
+        self.step()
+        name = NAMES[-1]
+        before = self.state["books"]["strong"]["positions"][name]["qty"]
+        self.source.price[name], self.source.last_close[name] = 62.0, 62.0  # 昨天真跌了 38%，日线还没更新
+        self.step(days=1)
+        self.assertEqual(self.state["books"]["strong"]["positions"][name]["qty"], before)
+        self.assertAlmostEqual(compare.split_factor(150.0, 100.0), 1.5)  # 3 拆 2
+        self.assertAlmostEqual(compare.split_factor(10.0, 80.0), 0.125)  # 8 合 1
+        self.assertEqual(compare.split_factor(100.0, 61.0), 1)
+
+    def test_average_is_fetched_again_until_current(self):
+        self.step()
+        self.state["trend"] = ["2026-12-18", 0.01]  # 停在上周五
+        self.assertTrue(compare.outdated(self.state, "2026-12-22"))
+        self.state["trend"][0] = "2026-12-21"
+        self.assertFalse(compare.outdated(self.state, "2026-12-22"))
+        self.assertFalse(compare.outdated({"trend": ["2026-12-24", 0.01]}, "2026-12-25"))
+        self.assertTrue(compare.outdated({"trend": ["2026-12-24", 0.01]}, "2026-12-28"))  # 周五是圣诞节：多取一次，不影响结果
 
     def test_dividend_is_reinvested(self):
         self.step()

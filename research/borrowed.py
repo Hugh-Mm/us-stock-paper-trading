@@ -4,6 +4,7 @@
 成分股都用当时的名单。先看 2011–2018 年，再看 2019 年以后。
 """
 import json
+import subprocess
 import sys
 from concurrent.futures import ProcessPoolExecutor
 
@@ -34,6 +35,8 @@ def one(symbol):
 
 
 def tables():
+    if not OHLC.exists() and __name__ != "__main__":  # 导入时不能开多进程，否则会互相等待，所以另开一个程序生成
+        subprocess.run([sys.executable, "-W", "ignore", __file__, "--tables"], check=True)
     if not OHLC.exists():
         with ProcessPoolExecutor(4) as pool:
             parts = {s: p for s, p in pool.map(one, sorted(indexes.LISTS["code"]), chunksize=8) if p}
@@ -44,6 +47,8 @@ def tables():
 
 
 T = tables()
+if __name__ == "__main__" and "--tables" in sys.argv:
+    sys.exit()
 PRICE = T["price"].ffill(limit=3)
 C = (1 + T["returns"].astype(float).fillna(0)).cumprod().where(PRICE.notna())
 O, H, L = C / (1 + T["intraday"]), C * T["up"], C * T["down"]
@@ -60,6 +65,13 @@ RSI = rsi(C)
 NDX, SPX = indexes.members("nasdaq100", DAYS), indexes.members("sp500", DAYS)
 SECTOR = {r["Symbol"]: r["GICS Sector"] for r in json.loads((HERE / "gics.json").read_text())} if (HERE / "gics.json").exists() else {}
 c, o, h, l, atr = (x.values.astype(float) for x in (C, O, H, L, ATR))
+ENDS = [int(x[-1]) if len(x := np.flatnonzero(col)) else -1 for col in T["price"].notna().values.T]  # 每只股票最后一个有行情的日子
+
+
+def cash_out(held, t):
+    """被收购或退市的股票没有行情后，按最后价格换成现金，不再占着名额。返回收回的金额。"""
+    gone = [held.pop(i) for i in list(held) if t > ENDS[i]]
+    return sum(p["q"] * p["last"] for p in gone)
 
 
 def inside(sets):
@@ -79,13 +91,16 @@ def sector_strong(share):
     return out.values
 
 
+MONTHLY = [k for k in rules.RULES if k not in rules.YEARLY]
+
+
 def picks(when):
-    """每个调仓日三条规则的前 30 名。"""
+    """每个调仓日三条按月换股的规则的前 30 名。"""
     found, rules.TOP, rules.KEEP = {}, 30, {}
     for t in when:
         live = [s for s in NDX[t] if s in AT and not np.isnan(c[t, AT[s]])]
         table = rules.facts({s: [x for x in c[max(0, t - 259):t + 1, AT[s]] if x == x] for s in live})
-        found[t] = {k: [AT[s] for s in rules.choose(k, table)] for k in rules.RULES}
+        found[t] = {k: [AT[s] for s in rules.choose(k, table)] for k in MONTHLY}
     return found
 
 
@@ -96,6 +111,7 @@ def simulate(orders, slots=10, sell_missing=None, stop=None, trail=False, half=F
     for t in range(FIRST, len(DAYS)):
         y = t - 1
         ranked = orders.get(y)
+        cash += cash_out(held, t)
         open_gate = gate is None or gate[y]
         for i, p in list(held.items()):
             gone = p["sell"] or (ranked is not None and sell_missing and i not in ranked[:sell_missing]) or (gate is not None and leave is None and not open_gate and ranked is not None)
@@ -245,8 +261,8 @@ def main():
     show = lambda s, u, n: f"年化 {s[0]:6.1%} 回撤 {s[1]:6.1%} 夏普 {s[2]:5.2f}（前 {s[3]:5.2f} 后 {s[4]:5.2f}） 仓位 {u:.0%} {n} 笔"
     print("QQQ", show(stats(QQQ.iloc[FIRST:] / QQQ.iloc[FIRST]), 1, 1))
     with ProcessPoolExecutor(4) as pool:
-        done = list(pool.map(overlay, [(k, n) for k in rules.RULES for n in OVERLAYS]))
-    for rule in rules.RULES:
+        done = list(pool.map(overlay, [(k, n) for k in MONTHLY for n in OVERLAYS]))
+    for rule in MONTHLY:
         rows = [x[1:] for x in done if x[0] == rule]
         base = rows[0][1]
         print(f"\n## {rules.RULES[rule][0]}")

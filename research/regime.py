@@ -11,7 +11,7 @@ import pandas as pd
 
 import allocation as al
 import borrowed as b
-from buypoints import chain, tencent
+from buypoints import qqq, spy, tencent
 from oil import fred
 
 warnings.filterwarnings("ignore")
@@ -19,8 +19,8 @@ CELLS = ["强、VIX<20", "强、20～30", "强、>30", "弱、VIX<20", "弱、20
 
 
 def load():
-    q = chain(fred("NASDAQ100"), tencent("usQQQ.OQ", 2010))
-    s = chain(tencent("us.INX", 1986), tencent("usSPY.AM", 1993)).reindex(q.index).ffill()
+    q = qqq()
+    s = spy().reindex(q.index).ffill()
     cash = (fred("DTB3").reindex(q.index).ffill() / 100 / 252).fillna(0)
     return q, s, fred("VIXCLS").reindex(q.index).ffill(limit=5), cash
 
@@ -74,16 +74,15 @@ def main():
 
     off = q / q.rolling(252, min_periods=200).max() - 1
     tlt = fred("DGS10").reindex(days).ffill()
-    gold = b.pd.read_pickle(b.CACHE / "gold.pkl").reindex(days) if (b.CACHE / "gold.pkl").exists() else None
+    gold = tencent("usGLD.AM", 2010, dividends=False).reindex(days)
     one = {
         "一直满仓": pd.Series(False, days), "跌破 200 日线": weak, "跌破 100 日线": q < q.rolling(100).mean(), "50 日线低于 200 日线": q.rolling(50).mean() < line,
         "半年涨幅为负": q < q.shift(126), "离高点跌 10% 以上": off <= -0.10, "高于 200 日线 15% 以上（过热）": q > line * 1.15,
         "VIX 高于 20": vix > 20, "VIX 高于 25": vix > 25, "VIX 高于 30": vix > 30, "VIX 低于 15（太平静）": vix < 15,
         "跌破 200 日线，但 VIX 高于 30 时不减": weak & ~(vix > 30), "跌破 200 日线且 VIX 高于 20": weak & (vix > 20), "跌破 200 日线且 VIX 低于 30、高于 20": weak & (vix > 20) & (vix <= 30),
         "10 年美债利率 3 个月升 0.5 点以上（参考）": tlt - tlt.shift(63) > 0.5,
+        "黄金 3 个月跑赢 QQQ 10% 以上（参考）": gold / gold.shift(63) - q / q.shift(63) > 0.10,
     }
-    if gold is not None:
-        one["黄金 3 个月跑赢 QQQ 10% 以上（参考）"] = gold / gold.shift(63) - q / q.shift(63) > 0.10
     print("\n## 出现信号时减到半仓、空仓")
     for name, flag in one.items():
         parts = []

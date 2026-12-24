@@ -67,6 +67,7 @@ def simulate(rule, slots=10, keep=None, review="month", target=None, days=None, 
 
     for t in range(b.FIRST + start, len(DAYS)):
         y, price = t - 1, o[t]
+        cash += b.cash_out(held, t)
         for i in [i for i, p in held.items() if p["sell"] and price[i] == price[i]]:
             cash += held.pop(i)["q"] * price[i] * (1 - b.COST)
         value = lambda i: held[i]["q"] * (price[i] if price[i] == price[i] else held[i]["last"])

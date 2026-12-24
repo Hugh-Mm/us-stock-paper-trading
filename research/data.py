@@ -60,7 +60,45 @@ def without_split(gross):
     return None
 
 
+# 代码后来被另一家公司使用，行情不是当年的成分股，整只不用
+WRONG_COMPANY = {"LLL", "VIP", "GENZ"}
+# 代码原来属于一只债券基金，复权价里是那只基金的分红
+OTHER_DIVIDENDS = {"BNY"}
+# 分拆、换股合并、派发另一类股票或巨额特别股息当天的价格跳变，不是涨跌
+CORPORATE_ACTIONS = {("NWSA", "2013-07-01"), ("LMCA", "2014-07-24"), ("LMCK", "2016-04-18"), ("CSC", "2015-11-30"),
+                     ("GEN", "2020-02-03"), ("PLD", "2011-06-03"), ("EVHC", "2016-12-02")}
+
+
+def add_dividends(plain, a, adjusted, raw):
+    """从复权价里找出股息，加进原始收益 plain。a 是复权价的收益。腾讯的复权价有三种情况，逐年判断：
+
+    1. 按比例复权：两种收益只在除息日不同，直接用复权收益。
+    2. 减去固定金额：两种价格的差额平时不变，除息日跳变的数值就是股息。
+    3. 两种混用：复权价每天的变动是原始价变动的 k 倍。k 用前后各 15 天两种变动之比的中位数估计，除掉以后还明显多出来的就是股息。
+    """
+    result, before, rare = plain.copy(), raw.close.shift(), 15
+    gap, jump = (a - plain).abs(), (raw.close - adjusted.close).shift() - (raw.close - adjusted.close)
+    fine = 0.0004 + 0.0125 / adjusted.close.shift().where(adjusted.close.shift() > 0)  # 价格只有两位小数带来的误差
+    differs = (gap > fine) | (adjusted.close <= 0) | (adjusted.close.shift() <= 0)
+    k = (adjusted.close.diff() / raw.close.diff()).where(plain.abs() > 0.003).rolling(31, center=True, min_periods=8).median()
+    extra = (adjusted.close.diff() / k - raw.close.diff()) / before
+    noise = extra.abs().rolling(31, center=True, min_periods=8).median()
+    odd = k.between(0.01, 2) & (extra < 0.15) & (extra > 0.0004 + (0.0125 / k + 0.0125) / before) & (extra > 6 * noise)
+    for _, days in result.groupby(result.index.str[:4]).groups.items():
+        if differs[days].sum() <= rare:
+            paid = days[differs[days] & (gap[days] <= 0.15) & (a[days] > plain[days])]
+            result[paid] = a[paid]
+        elif (jump[days].abs() > 0.02).sum() <= rare:
+            paid = days[(jump[days] > 0.02) & (jump[days] < 0.15 * before[days])]
+            result[paid] = (raw.close[paid] + jump[paid]) / before[paid] - 1
+        else:
+            result[days] = (plain + extra.where(odd, 0))[days]
+    return result
+
+
 def clean(symbol, calendar):
+    if symbol in WRONG_COMPANY:
+        return None
     adjusted, raw = load("qfq", symbol), load("hfq", symbol)
     days = adjusted.index.intersection(raw.index).intersection(calendar)
     if len(days) < 60:
@@ -72,11 +110,7 @@ def clean(symbol, calendar):
     a = adjusted.close / adjusted.close.shift() - 1
     b = raw.close / raw.close.shift() - 1
     gap = (a - b).abs()
-    reliable = (adjusted.close > 0).all() and (gap > 0.006).mean() < 0.03
-    result = b.copy()
-    if reliable:
-        dividend = (gap > 0.0015 + 0.011 / adjusted.close) & (gap <= 0.15)
-        result[dividend] = a[dividend]
+    result = b.copy() if symbol in OTHER_DIVIDENDS else add_dividends(b, a, adjusted, raw)
     for day in result.index[gap > 0.15]:
         options = [b[day], without_split(1 + b[day])]
         if adjusted.close[day] > 0 and adjusted.close.shift()[day] > 0:
@@ -86,8 +120,9 @@ def clean(symbol, calendar):
         fixed = without_split(1 + b[day])
         if fixed is not None:
             result[day] = fixed
-    if symbol == "NWSA" and "2013-07-01" in result.index:
-        result["2013-07-01"] = 0  # 分拆二十一世纪福克斯，不是下跌
+    for name, day in CORPORATE_ACTIONS:
+        if name == symbol and day in result.index:
+            result[day] = 0.0
     return {"returns": result, "intraday": raw.close / raw.open.where(raw.open > 0) - 1,
             "price": raw.close, "dollars": raw.close * raw.volume}
 

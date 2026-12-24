@@ -11,13 +11,14 @@ WARMUP = 253  # 各策略从同一天开始
 
 
 def download(symbols, first_year):
-    jobs = [(s, y) for s in symbols for y in range(first_year, date.today().year + 1)]
+    jobs = [(s, k, y) for s in symbols for k in ("qfq", "hfq") for y in range(first_year, date.today().year + 1)]
     end = market.last_complete_day(market.datetime.now(market.NEW_YORK))
     with ThreadPoolExecutor(4) as pool:
-        parts = pool.map(lambda j: market.daily_closes(j[0], f"{j[1]}-01-01", min(f"{j[1]}-12-31", end)), jobs)
-        closes = {s: {} for s in symbols}
-        for (symbol, _), rows in zip(jobs, parts):
-            closes[symbol].update(rows)
+        parts = pool.map(lambda j: market.daily_rows(j[0], f"{j[2]}-01-01", min(f"{j[2]}-12-31", end), j[1]), jobs)
+        rows = {(s, k): {} for s, k, _ in jobs}
+        for (symbol, kind, _), part in zip(jobs, parts):
+            rows[symbol, kind].update(part)
+    closes = {s: dict(market.repaired(rows[s, "qfq"], rows[s, "hfq"])) for s in symbols}  # 整段拼好再核对，年份之间才接得上
     days = sorted(set().union(*closes.values()))
     table = {}
     for symbol in symbols:

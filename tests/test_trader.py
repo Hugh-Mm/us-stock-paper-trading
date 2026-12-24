@@ -242,6 +242,38 @@ class MainTest(unittest.TestCase):
             self.assertEqual(before, {p.name: p.read_text() for p in Path(folder).iterdir()})
 
 
+class PriceTest(unittest.TestCase):
+    """两套价格互相核对。"""
+
+    def days(self, prices):
+        return {f"2026-{i:03}": (p, 1000.0) for i, p in enumerate(prices)}
+
+    def moves(self, adjusted, raw):
+        prices = [p for _, p in market.repaired(self.days(adjusted), self.days(raw))]
+        self.assertAlmostEqual(prices[-1], raw[-1])  # 最后一天等于原始价
+        return [b / a - 1 for a, b in zip(prices, prices[1:])]
+
+    def test_dividend_comes_from_adjusted_price(self):
+        raw, adjusted = [100.0] * 60 + [98.0] * 60, [98.0] * 120  # 除息 2 元
+        self.assertAlmostEqual(self.moves(adjusted, raw)[59], 0.0)
+
+    def test_split_leaves_no_fake_crash(self):
+        raw, adjusted = [100.0] * 60 + [10.1] * 60, [10.0] * 60 + [10.1] * 60  # 1 拆 10，当天涨 1%
+        self.assertAlmostEqual(self.moves(adjusted, raw)[59], 0.01)
+        late = [10.0] * 61 + [1.01] * 59  # 复权价的拆股日标错一天
+        self.assertLess(max(abs(m) for m in self.moves(late, raw)), 0.011)
+
+    def test_broken_adjusted_prices_are_ignored(self):
+        raw = [100.0 + i % 7 for i in range(120)]
+        broken = [p - 105 for p in raw]  # 减去固定金额后变成负数，和 2026 年 12 月的 HON 一样
+        for move, a, b in zip(self.moves(broken, raw), raw, raw[1:]):
+            self.assertAlmostEqual(move, b / a - 1)
+
+    def test_real_crash_is_kept(self):
+        raw = [100.0] * 60 + [62.0] * 60
+        self.assertAlmostEqual(self.moves(raw, raw)[59], -0.38)
+
+
 class CalendarTest(unittest.TestCase):
     def test_unfinished_day_is_ignored(self):
         self.assertEqual(market.last_complete_day(datetime(2026, 12, 22, 20, tzinfo=timezone.utc)), "2026-12-21")

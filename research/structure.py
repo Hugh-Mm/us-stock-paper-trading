@@ -2,8 +2,6 @@
 
 趋势离场：收盘低于 200 日均线就空仓，隔一天执行，单边成本 0.07%，空仓不计利息。指数都不含股息。
 """
-import json
-import urllib.request
 import warnings
 from concurrent.futures import ThreadPoolExecutor
 
@@ -13,19 +11,11 @@ import pandas as pd
 import data
 import rules as past
 from data import CACHE
+from buypoints import tencent
 from oil import fred
 
 warnings.filterwarnings("ignore")
 FUNDS = {"GLD": "usGLD.AM", "IEF": "usIEF.OQ"}
-
-
-def csi300():
-    out = {}
-    for year in range(2005, 2027):
-        url = f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=sh000300,day,{year}-01-01,{year}-12-31,400,qfq"
-        rows = json.load(urllib.request.urlopen(url, timeout=30))["data"]["sh000300"].get("day", [])
-        out.update({x[0]: float(x[2]) for x in rows})
-    return pd.Series(out).sort_index()
 
 
 def show(x, year=252):
@@ -39,7 +29,7 @@ def above(price, n=200):
 
 def trend():
     markets = {"纳指综合": (fred("NASDAQCOM"), ["1972", "1986", "2000", "2011", "2030"], 252), "日经 225": (fred("NIKKEI225"), ["1950", "1970", "1990", "2010", "2030"], 252),
-               "沪深 300": (csi300(), ["2006", "2016", "2030"], 252), "比特币": (fred("CBBTCUSD"), ["2015-07", "2021", "2030"], 365)}
+               "沪深 300": (tencent("sh000300", 2005, dividends=False), ["2006", "2016", "2030"], 252), "比特币": (fred("CBBTCUSD"), ["2015-07", "2021", "2030"], 365)}
     print("## 跌破 200 日线就空仓")
     for name, (price, cuts, year) in markets.items():
         r, w = price.pct_change().fillna(0), above(price)

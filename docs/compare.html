@@ -51,6 +51,7 @@ tr:last-child td { border-bottom: 0; }
 details { margin-top: 10px; }
 summary { cursor: pointer; color: var(--ink-2); font-size: 13px; }
 td.wrap { white-space: normal; min-width: 210px; }
+td.now { font-weight: 650; outline: 1.5px solid var(--ink); outline-offset: -4px; border-radius: 8px; }
 ol { margin: 0; padding-left: 20px; }
 li + li { margin-top: 6px; }
 </style>
@@ -72,6 +73,13 @@ li + li { margin-top: 6px; }
       <div class="legend" id="legend"></div>
       <div id="plot"></div>
       <details><summary>用表格查看（每天最后一次记录）</summary><div class="scroll"><table id="daily"></table></div></details>
+    </section>
+    <section class="card" id="state" hidden>
+      <h2>市场状态</h2>
+      <p id="stateNow"></p>
+      <p class="muted" id="stateNext" style="margin:4px 0 8px"></p>
+      <div class="scroll"><table id="cells"></table></div>
+      <p class="muted" id="stateNote" style="margin-top:10px"></p>
     </section>
     <section class="card">
       <div class="head"><h2>当前持仓</h2><div class="ranges" id="books" role="group" aria-label="规则"></div></div>
@@ -160,8 +168,22 @@ function showLive(s) {
       .map(([n, p]) => [n, usd(p.last), usd(p.qty * p.last), pct(p.last / p.entry - 1), ...(facts[n] && facts[n][1] != null ? [pct(facts[n][1], 0), (facts[n][2] * 100).toFixed(0) + "%", facts[n][3].toFixed(0)] : ["–", "–", "–"])]));
   });
 }
-Promise.all([get("compare"), get("rules")]).then(([s, past]) => {
-  if (s && s.ts) showLive(s); else $("updated").textContent = "还没有开始，美股开盘后第一次运行时建仓。";
+function showState(s, history) {
+  if (!s.trend || !s.fear || !history) return;
+  const weak = s.trend[1] < 0, vix = s.fear[1], level = vix <= 20 ? 0 : vix <= 30 ? 1 : 2, out = weak && level === 1;
+  const cell = history.cells.find(c => c.weak === weak && c.fear === level);
+  $("state").hidden = false;
+  $("stateNow").textContent = `大盘${weak ? "弱" : "强"}，${["不恐慌", "中等恐慌", "极度恐慌"][level]}：攻守组合${out ? "空仓" : "满仓"}。QQQ 在 200 日线${weak ? "下" : "上"}方 ${Math.abs(s.trend[1] * 100).toFixed(1)}%，恐慌指数 VIX ${vix.toFixed(1)}。`;
+  $("stateNext").textContent = out ? "QQQ 收盘站回 200 日线，或者 VIX 降到 20 以下、升过 30，下一个交易日买回。"
+    : weak ? (level === 0 ? "VIX 收盘升过 20 而大盘还没转强，下一个交易日空仓。" : "VIX 收盘降回 20～30 而大盘还没转强，下一个交易日空仓。")
+      : "QQQ 收盘跌破 200 日线、同时 VIX 在 20～30，下一个交易日空仓。";
+  const row = w => [w ? "大盘弱" : "大盘强", ...[0, 1, 2].map(k => pct(history.cells.find(c => c.weak === w && c.fear === k).all, 0))];
+  table("cells", ["", "VIX 低于 20", "20～30", "高于 30"], [row(false), row(true)]);
+  $("cells").rows[weak ? 2 : 1].cells[level + 1].className = "now";
+  $("stateNote").textContent = `表里是 QQQ 之后一年的平均收益；大盘强弱看 QQQ 在 200 日线上还是下。框出的是现在的状态，历史上之后一年有 ${(cell.up * 100).toFixed(0)}% 的时候上涨。1990 年至 ${history.through}，任何一天之后一年平均 ${pct(history.any, 0)}。只有“大盘弱、VIX 20～30”时攻守组合空仓，它的低收益主要来自 2000–2002 年，2011 年以后同样状态是 ${pct(history.cells.find(c => c.weak && c.fear === 1).late, 0)}。`;
+}
+Promise.all([get("compare"), get("rules"), get("regime")]).then(([s, past, regime]) => {
+  if (s && s.ts) { showLive(s); showState(s, regime); } else $("updated").textContent = "还没有开始，美股开盘后第一次运行时建仓。";
   if (past) {
     $("past").hidden = false;
     table("history", ["方案", "年化", "最大回撤", "夏普", "最差一年", "一年跑赢 QQQ 的概率"], past.rows.map(r => [r[0], pct(r[1], 1), pct(r[2], 1), r[3].toFixed(2), pct(r[6], 0), r[0] === "持有 QQQ" ? "–" : (r[8] * 100).toFixed(0) + "%"]));

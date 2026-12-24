@@ -51,24 +51,20 @@ class Source:
         return found
 
     def closes(self, symbols, now):
-        """{股票: [(日期, 复权收盘价)]}，只含已经收盘的日子。"""
+        """{股票: [(日期, 复权收盘价)]}，只含已经收盘的日子。成交额顺便记下来给 dollars 用。"""
         def one(symbol):
             try:
-                return symbol, market.recent_closes(symbol, now)
+                return symbol, *market.recent_history(symbol, now)
             except market.MarketError:
-                return symbol, []
+                return symbol, [], None
         with ThreadPoolExecutor(6) as pool:
-            return {s: rows for s, rows in pool.map(one, sorted(symbols)) if rows}
+            found = list(pool.map(one, sorted(symbols)))
+        self.traded = {s: dollars for s, _, dollars in found if dollars}
+        return {s: rows for s, rows, _ in found if rows}
 
-    def dollars(self, symbols, now):
-        """{股票: 近 21 个交易日平均成交额}"""
-        def one(symbol):
-            try:
-                return symbol, market.dollar_volume(symbol, now)
-            except market.MarketError:
-                return symbol, 0
-        with ThreadPoolExecutor(6) as pool:
-            return {s: v for s, v in pool.map(one, sorted(symbols)) if v}
+    def dollars(self, symbols):
+        """{股票: 近 21 个交易日平均成交额}，来自同一轮的 closes。"""
+        return {s: self.traded[s] for s in symbols if s in self.traded}
 
     def fear(self, day):
         """不晚于 day 的最近一次 VIX 收盘：[日期, 数值]。FRED 在下一个交易日开盘后不久更新。"""
@@ -115,6 +111,14 @@ def value(book, prices):
     return book["cash"] + sum(p["qty"] * prices.get(s, p["last"]) for s, p in book["positions"].items())
 
 
+def split_factor(recorded, previous):
+    """行情里的昨收正好是记录价的 1/n 或 n 倍时，返回股数要乘的倍数，否则返回 1。范围收得很窄，免得把真的暴跌当成拆股。"""
+    for n in (1.5, 2, 3, 4, 5, 6, 7, 8, 10, 12, 15, 20, 25, 30, 40, 50):
+        if min(abs(recorded / previous / n - 1), abs(recorded / previous * n - 1)) < 0.005:
+            return recorded / previous
+    return 1
+
+
 def adjust(book, closes, quotes):
     """按复权价修正股数：拆股和分红都会让同一天的复权收盘价变小，股数按比例增加（分红视为再投资）。"""
     for symbol, p in book["positions"].items():
@@ -123,9 +127,8 @@ def adjust(book, closes, quotes):
             factor = p["close"] / rows[p["day"]]
             p["qty"], p["entry"] = p["qty"] * factor, p["entry"] / factor
             p["day"], p["close"] = max(rows), rows[max(rows)]
-        # 除权当天复权价可能还没更新：用报价里的昨收识别拆股，分红幅度小，等复权价更新
-        if symbol in quotes and not 0.7 < quotes[symbol][1] / p["close"] < 1.4:
-            factor = p["close"] / quotes[symbol][1]
+        # 除权当天复权价可能还没更新：昨收和记录的收盘价正好差整数倍才是拆股；分红幅度小，等复权价更新
+        if symbol in quotes and (factor := split_factor(p["close"], quotes[symbol][1])) != 1:
             p["qty"], p["entry"], p["close"] = p["qty"] * factor, p["entry"] / factor, quotes[symbol][1]
 
 
@@ -168,6 +171,14 @@ def trend(rows):
 def braking(state):
     """大盘弱、恐慌又在中间档时空仓。恐慌到 VIX 30 以上往往离底部不远，所以不躲。"""
     return state["trend"][1] < 0 and 20 < state["fear"][1] <= 30
+
+
+def outdated(state, today):
+    """200 日线还停在前一个工作日以前：行情源补得慢，或者刚过完假期。再取一次，直到更新。"""
+    day = datetime.fromisoformat(today) - timedelta(days=1)
+    while day.weekday() > 4:
+        day -= timedelta(days=1)
+    return not state.get("trend") or state["trend"][0] < day.date().isoformat()
 
 
 def safe_period(state, today):
@@ -234,7 +245,7 @@ def step(state, now, source):
     state["notes"], state["rules"] = [], {k: list(v) for k, v in NAMES.items()}
     upgrade(state)
     due = [k for k, b in state["books"].items() if k != "safe" and b["period"] != period(k, today)]
-    waiting = safe_period(state, today) is None or state["fear"][0] < state["trend"][0] or state["books"]["safe"]["period"] != safe_period(state, today)
+    waiting = outdated(state, today) or safe_period(state, today) is None or state["fear"][0] < state["trend"][0] or state["books"]["safe"]["period"] != safe_period(state, today)
     members = source.members(today) if due else []
     quotes = source.quotes({*held, *members, BENCHMARK})
     closes = source.closes({*held, *members, BENCHMARK}, now) if due or waiting or state["adjusted"] != today else {}
@@ -247,7 +258,7 @@ def step(state, now, source):
         last = max(rows[-1][0] for rows in closes.values())
         ready = [s for s in members if s in closes and s in quotes and closes[s][-1][0] == last]
         table = rules.facts({s: [c for _, c in closes[s]] for s in ready})
-        dollars = source.dollars(ready, now) if "hot" in due else {}
+        dollars = source.dollars(ready) if "hot" in due else {}
         lacking = [k for k in due if k != "qqq" and (len(dollars) if k == "hot" else len(table)) < 0.9 * len(members)]
         for key in due:
             if state["started"] is None and lacking:
