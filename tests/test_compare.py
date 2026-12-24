@@ -69,6 +69,12 @@ class RulesTest(unittest.TestCase):
         self.assertEqual(len(rules.choose("dip", table, set(ranked[5:18]))), 10)
         self.assertNotIn(ranked[12], rules.choose("strong", table, {ranked[12]}))
 
+    def test_five_stock_variant_takes_the_front_of_strong(self):
+        table = self.table()
+        chosen, share = compare.pick("strong5", table, {}, set(NAMES[60:70]))
+        self.assertEqual(chosen, rules.choose("strong", table)[:5])
+        self.assertEqual(share, 0.2)
+
     def test_rsi(self):
         self.assertEqual(rules.rsi([float(i) for i in range(1, 60)]), 100)
         self.assertAlmostEqual(rules.rsi([10.0, 11.0] * 100), 50, delta=4)
@@ -85,7 +91,7 @@ class CompareTest(unittest.TestCase):
     def test_first_run_opens_all_accounts(self):
         self.assertTrue(self.step())
         for key, book in self.state["books"].items():
-            self.assertEqual(len(book["positions"]), {"qqq": 1, "safe": 20}.get(key, 10))
+            self.assertEqual(len(book["positions"]), {"qqq": 1, "safe": 20, "strong5": 5}.get(key, 10))
             self.assertAlmostEqual(book["equity"], 9993, delta=0.2)
             self.assertGreaterEqual(book["cash"], 0)
 
@@ -165,8 +171,10 @@ class CompareTest(unittest.TestCase):
         self.step(hours=1)
         self.assertEqual(json.dumps(self.state["books"]["strong"]["positions"]), before)
         self.assertGreater(self.share(*NAMES), 0.99)
-        self.assertEqual({len(row) for row in self.state["history"]}, {7})
+        self.assertEqual({len(row) for row in self.state["history"]}, {8})
         self.assertEqual(self.state["history"][0][-1], 10000)
+        self.assertEqual(self.state["books"]["strong"]["base"], 10000)
+        self.assertAlmostEqual(self.state["books"]["safe"]["base"], 9993, delta=0.2)  # 加入时 QQQ 账户的权益
 
     def test_split_does_not_change_equity(self):
         self.step()

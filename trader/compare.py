@@ -1,4 +1,4 @@
-"""四条选股规则的对比账户：各 1 万美元、1 倍、按真实美股价格成交，另有攻守组合和一直持有 QQQ 的对照账户。
+"""四条选股规则的对比账户：各 1 万美元、1 倍、按真实美股价格成交，另有追强 5 只、攻守组合和一直持有 QQQ 的对照账户。
 
 每次运行：取成分股报价 → 每天第一次运行时按复权价修正拆股和分红 → 每月（追热为每年）第一个交易日调仓 → 记录权益。
 只在美股常规交易时间成交和记录；结果写入 docs/data/compare.json。
@@ -16,7 +16,7 @@ from .run import ROOT, load, save
 
 START, BENCHMARK, COST = 10000.0, "QQQ", 0.0007  # 单边手续费加滑点
 SAFE = {"steady": 0.5, "hot": 0.5}  # 攻守组合：求稳、追热各一半，只用股票和现金
-NAMES = {**rules.RULES, "safe": ("攻守组合", "求稳、追热各一半；QQQ 收盘低于 200 日线、恐慌指数 VIX 又在 20～30 之间时全部换成现金，其余时间满仓；每月第一个交易日恢复比例")}
+NAMES = {**rules.RULES, **{k: v[2:] for k, v in rules.VARIANTS.items()}, "safe": ("攻守组合", "求稳、追热各一半；QQQ 收盘低于 200 日线、恐慌指数 VIX 又在 20～30 之间时全部换成现金，其余时间满仓；每月第一个交易日恢复比例")}
 VIX = "https://fred.stlouisfed.org/graph/fredgraph.csv?id=VIXCLS&cosd="
 MEMBERS = "https://raw.githubusercontent.com/jmccarrell/n100tickers/main/src/nasdaq_100_ticker_history/n100-ticker-changes-{}.yaml"
 
@@ -157,6 +157,16 @@ def rebalance(book, weights, quotes, closes, now_ms):
     return trades
 
 
+def pick(key, table, dollars, held):
+    """账户这一期该买的股票和每只的比例。"""
+    if key == "qqq":
+        return [BENCHMARK], 1.0
+    if key == "hot":
+        return rules.busiest(dollars), 1 / rules.TOP
+    rule, size = rules.VARIANTS.get(key, (key, rules.TOP))[:2]
+    return rules.choose(rule, table, held, size), 1 / size
+
+
 def period(key, today):
     """账户当前属于哪一期；和记录的不同就该调仓。QQQ 只买一次。"""
     return "once" if key == "qqq" else today[:4] if key in rules.YEARLY else today[:7]
@@ -266,10 +276,10 @@ def step(state, now, source):
                 break
             book, count = state["books"][key], len(dollars) if key == "hot" else len(table)
             if BENCHMARK not in closes or key != "qqq" and count < 0.9 * len(members):
-                state["notes"].append(f"{key}：只取到 {count}/{len(members)} 只成分股的数据，推迟到下一轮调仓")
+                state["notes"].append(f"{NAMES.get(key, [key])[0]}：只取到 {count}/{len(members)} 只成分股的数据，推迟到下一轮调仓")
                 continue
-            chosen = [BENCHMARK] if key == "qqq" else rules.busiest(dollars) if key == "hot" else rules.choose(key, table, book["positions"])
-            book["trades"] = (book["trades"] + rebalance(book, {s: 1 if key == "qqq" else 1 / rules.TOP for s in chosen}, quotes, closes, now_ms))[-400:]
+            chosen, share = pick(key, table, dollars, book["positions"])
+            book["trades"] = (book["trades"] + rebalance(book, dict.fromkeys(chosen, share), quotes, closes, now_ms))[-400:]
             book["period"], book["signal"] = period(key, today), last
             if key != "qqq":
                 fact = lambda s: [round(table[s]["change"], 4), round(table[s]["volatility"] * 252 ** 0.5, 4), round(table[s]["rsi"], 1)] if s in table else [None] * 3
@@ -288,6 +298,9 @@ def step(state, now, source):
                 state["notes"].append(f"{symbol} 没有报价，暂按上次价格计算")
         book["equity"] = round(value(book, {}), 2)
         row.append(book["equity"])
+    for book in state["books"].values():  # 起步时 QQQ 账户的权益，后加入的账户只和它起步以后的 QQQ 比
+        if book["trades"] and "base" not in book:
+            book["base"] = START if state["started"] is None else state["books"][BENCHMARK.lower()]["equity"]
     if state["history"] and state["history"][-1][0] // 3600000 == now_ms // 3600000:
         state["history"].pop()  # 每小时只留最后一条
     state["history"].append(row)

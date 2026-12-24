@@ -1,6 +1,6 @@
 """四条选股规则。回测（research/rules.py）和模拟账户（trader/compare.py）共用。
 
-输入 closes：{股票: 升序收盘价}，只包含当时的纳指 100 成分股；返回按优先顺序排列的股票，最多 10 只。
+输入 closes：{股票: 升序收盘价}，只包含当时的纳指 100 成分股；返回按优先顺序排列的股票，默认最多 10 只。
 """
 
 TOP, HALF_YEAR = 10, 126
@@ -11,6 +11,8 @@ RULES = {
     "hot": ("追热", "近 21 个交易日平均成交额最大的 10 只；买入后一直拿，每年 1 月换一次"),
 }
 YEARLY = {"hot"}  # 其余规则每月换一次
+# 调参数后留下来对照的版本：{账户: (用哪条规则, 买几只, 名称, 说明)}
+VARIANTS = {"strong5": ("strong", 5, "追强 5 只", "选法和追强一样，但只买半年涨幅最高的 5 只，更集中")}
 KEEP = {"dip": 20}  # 已持有的股票只要还在这个名次以内就继续拿；没有写的规则按前 10 名
 
 
@@ -51,7 +53,7 @@ def busiest(dollars):
     return sorted(dollars, key=lambda s: (-dollars[s], s))[:TOP]
 
 
-def choose(rule, table, held=()):
+def choose(rule, table, held=(), size=TOP):
     momentum = percentile({s: x["change"] for s, x in table.items()})
     rising = [s for s in table if table[s]["change"] > 0]
     if rule == "strong":
@@ -64,5 +66,5 @@ def choose(rule, table, held=()):
     else:
         raise ValueError(rule)
     ranked = sorted(score, key=lambda s: (-score[s], s))
-    stay = [s for s in ranked[:KEEP.get(rule, TOP)] if s in held][:TOP]
-    return stay + [s for s in ranked if s not in stay][:TOP - len(stay)]
+    stay = [s for s in ranked[:KEEP.get(rule, size)] if s in held][:size]
+    return stay + [s for s in ranked if s not in stay][:size - len(stay)]

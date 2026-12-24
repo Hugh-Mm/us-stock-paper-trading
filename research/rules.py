@@ -23,8 +23,8 @@ def run(r, p, funding=0.0):
     inside, column = indexes.members("nasdaq100", days), {s: i for i, s in enumerate(names)}
     gaps = np.diff(pd.to_datetime(days).values).astype("timedelta64[D]").astype(int)
     first, values = int(np.searchsorted(days, "2011-02")), level.values
-    books = {k: np.zeros(len(names)) for k in [*MONTHLY, "equal"]}
-    curves, held = {k: [1.0] for k in books}, {k: {} for k in MONTHLY}
+    books = {k: np.zeros(len(names)) for k in [*MONTHLY, *rules.VARIANTS, "equal"]}
+    curves, held = {k: [1.0] for k in books}, {k: {} for k in books if k != "equal"}
     for t in range(first, len(days) - 1):
         paid = dict.fromkeys(books, 0.0)
         if days[t][:7] != days[t - 1][:7]:
@@ -32,9 +32,10 @@ def run(r, p, funding=0.0):
             closes = {s: [x for x in values[max(0, t - 260):t, column[s]] if x == x] for s in live}
             table = rules.facts(closes)
             for k in books:
-                chosen = live if k == "equal" else rules.choose(k, table, {names[i] for i in np.flatnonzero(books[k])})
+                rule, size = rules.VARIANTS.get(k, (k, rules.TOP))[:2]
+                chosen = live if k == "equal" else rules.choose(rule, table, {names[i] for i in np.flatnonzero(books[k])}, size)
                 target = np.zeros(len(names))
-                target[[column[s] for s in chosen]] = 1 / (len(live) if k == "equal" else rules.TOP)
+                target[[column[s] for s in chosen]] = 1 / (len(live) if k == "equal" else size)
                 paid[k] = 0.0 if k == "equal" else COST * np.abs(target - books[k]).sum()
                 books[k] = target
                 if k != "equal":
@@ -93,7 +94,7 @@ def main():
     mix = sum(curves[k].pct_change().fillna(curves[k].iloc[0] - 1) for k in rules.RULES) / len(rules.RULES)
     curves["mix"] = (1 + mix).cumprod()
     curves["safe"] = safe(curves, fund)
-    names = {**{k: v[0] for k, v in rules.RULES.items()}, "safe": "攻守组合", "mix": "四条各占四分之一", "qqq": "持有 QQQ", "equal": "100 只等权持有"}
+    names = {**{k: v[0] for k, v in rules.RULES.items()}, **{k: v[2] for k, v in rules.VARIANTS.items()}, "safe": "攻守组合", "mix": "四条各占四分之一", "qqq": "持有 QQQ", "equal": "100 只等权持有"}
     base, rows = curves["qqq"], []
     ahead = lambda c, days: c.shift(-days) / c - 1
     for k, name in names.items():

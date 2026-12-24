@@ -8,11 +8,11 @@
 :root {
   color-scheme: light dark;
   --page: #f6f6f5; --surface: #ffffff; --ink: #191919; --ink-2: #666666; --line: #e4e4e2;
-  --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --s5: #ee7fac; --s6: #008a17; --warn: #fbb315;
+  --s1: #257de0; --quiet: #b3b3af; --warn: #fbb315;
 }
 @media (prefers-color-scheme: dark) {
   :root { --page: #101010; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c; --line: #303030;
-    --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s5: #e24d8b; --s6: #0aac23; }
+    --s1: #338ced; --quiet: #5c5c5c; }
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--page); color: var(--ink);
@@ -34,7 +34,6 @@ a { color: var(--s1); }
 .ranges button { font: inherit; font-size: 13px; color: var(--ink-2); background: none; border: 1px solid transparent;
   border-radius: 6px; padding: 3px 10px; cursor: pointer; }
 .ranges button[aria-pressed=true] { color: var(--ink); border-color: var(--line); background: var(--page); }
-.legend { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 13px; color: var(--ink-2); }
 .key { display: inline-block; width: 16px; height: 2px; border-radius: 1px; vertical-align: middle; margin-right: 6px; }
 #plot { position: relative; margin-top: 8px; }
 #plot svg { display: block; width: 100%; height: 280px; touch-action: pan-y; }
@@ -70,7 +69,8 @@ li + li { margin-top: 6px; }
     </section>
     <section class="card">
       <div class="head"><h2>权益曲线</h2><div class="ranges" id="ranges" role="group" aria-label="时间范围"></div></div>
-      <div class="legend" id="legend"></div>
+      <div class="ranges" id="legend" role="group" aria-label="突出显示哪个账户"></div>
+      <p class="muted" style="margin-top:6px">蓝线是选中的账户，<span id="black">黑</span>线是持有 QQQ，灰线是其他账户。</p>
       <div id="plot"></div>
       <details><summary>用表格查看（每天最后一次记录）</summary><div class="scroll"><table id="daily"></table></div></details>
     </section>
@@ -90,7 +90,8 @@ li + li { margin-top: 6px; }
   <section class="card">
     <h2>比较办法（开始前定好，中途不改）</h2>
     <ol>
-      <li>四个账户同一天起步，各 1 万美元、1 倍、10 只股票，都从当时的纳指 100 成分股里选。“追热”当天晚些时候加入，之前的曲线按 1 万美元画平。</li>
+      <li>四个账户同一天起步，各 1 万美元、1 倍、10 只股票，都从当时的纳指 100 成分股里选。“追热”当天晚些时候加入，之前的曲线按 1 万美元画平；后加入的账户只和它起步以后的 QQQ 比。</li>
+      <li>“追强 5 只”是调参数后留下来对照的版本：选法和追强一样，但只买 5 只。历史上赚得更多，也更集中，12 月 24 日起加入，看真实行情里值不值得。</li>
       <li>“攻守组合”是求稳、追热各一半，只用股票和现金。QQQ 收盘低于 200 日线、恐慌指数 VIX 又在 20～30 之间时，下一个交易日全部换成现金，其余时间满仓。它在 12 月 23 日由“稳健组合”改来，不再持有黄金和国债，之前的曲线保留。</li>
       <li>每月第一个交易日调仓一次，“追热”只在每年 1 月第一个交易日换（“买回调”已持有的跌出前 20 名才卖，这一条在起步当天、第一次调仓前补上），按真实美股价格成交，单边成本 0.07%；拆股自动修正，分红视为再投资。</li>
       <li>对照是同时买入并一直持有 QQQ。先看收益有没有超过它，再看最大回撤；“攻守组合”主要看回撤是不是更小。</li>
@@ -125,31 +126,35 @@ function table(id, heads, rows, wrap = -1) {
   if (!rows.length) { const tr = el("tr"); tr.append(el("td", "暂无", { colspan: heads.length })); body.append(tr); }
   $(id).replaceChildren(top, body);
 }
-function choices(id, options, pick) {
+function choices(id, options, pick, first = 0) {
   const buttons = options.map(([name, value], i) => {
-    const b = el("button", name, { type: "button", "aria-pressed": i === 0 });
+    const b = el("button", name, { type: "button", "aria-pressed": i === first });
     b.onclick = () => { buttons.forEach(o => o.setAttribute("aria-pressed", o === b)); pick(value); };
     return b; });
   $(id).replaceChildren(...buttons);
-  pick(options[0][1]);
+  pick(options[first][1]);
 }
 function showLive(s) {
   const cols = Object.keys(s.books), keys = [...cols.filter(k => k !== "qqq"), "qqq"], col = k => cols.indexOf(k) + 1, name = k => k === "qqq" ? "持有 QQQ（对照）" : s.rules[k][0], start = s.start_cash;
-  const series = keys.map(k => [name(k), `--s${col(k)}`, col(k)]);
+  const ours = keys.filter(k => k !== "qqq");
+  let focus = ours.includes("safe") ? "safe" : ours[0];
+  const series = () => [focus, "qqq", ...ours.filter(k => k !== focus)].map(k => [name(k), k === focus ? "--s1" : k === "qqq" ? "--ink" : "--quiet", col(k)]);
   $("live").hidden = false;
   $("updated").textContent = `更新于 ${minute(s.ts)}（北京时间）· 只在美股交易时间更新 · ${day(s.started)} 开始`;
   if (s.notes.length) { $("notes").hidden = false; $("notes").replaceChildren(...s.notes.map(n => el("p", "⚠ " + n))); }
-  const base = s.books.qqq.equity;
+  // 后加入的账户只和它起步以后的 QQQ 比
+  const behind = k => s.books.qqq.equity / (s.books[k].base || start) - 1;
   table("score", ["账户", "权益", "收益", "比 QQQ", "最大回撤"], keys.map(k => {
     let peak = start, drop = 0;
     for (const row of s.history) { peak = Math.max(peak, row[col(k)]); drop = Math.min(drop, row[col(k)] / peak - 1); }
     const e = s.books[k].equity;
-    return [name(k), usd(e), pct(e / start - 1), k === "qqq" ? "–" : pct((e - base) / start), pct(drop)]; }));
+    return [name(k), usd(e), pct(e / start - 1), k === "qqq" ? "–" : pct(e / start - 1 - behind(k)), pct(drop)]; }));
   const days = Math.floor((s.ts - s.started) / 864e5);
   $("judge").textContent = days < 180 ? `已运行 ${days} 天。不满 6 个月，差距多半是运气，先不要下结论。` : days < 365 ? `已运行 ${days} 天，可以初步比较，满 12 个月再下结论。` : `已运行 ${days} 天，可以按下面的办法下结论。`;
-  $("legend").replaceChildren(...series.map(([n, c]) => { const x = el("span"); x.append(el("span", null, { class: "key", style: `background:var(${c})` }), n); return x; }));
   let range = 0, width = innerWidth;
-  const redraw = () => draw($("plot"), range ? s.history.filter(p => p[0] >= s.ts - range * 864e5) : s.history, series);
+  const redraw = () => draw($("plot"), range ? s.history.filter(p => p[0] >= s.ts - range * 864e5) : s.history, series());
+  $("black").textContent = matchMedia("(prefers-color-scheme: dark)").matches ? "白" : "黑";
+  choices("legend", ours.map(k => [name(k), k]), k => { focus = k; redraw(); }, ours.indexOf(focus));
   choices("ranges", [["全部", 0], ["30 天", 30], ["7 天", 7]], d => { range = d; redraw(); });
   addEventListener("resize", () => { if (innerWidth !== width) { width = innerWidth; redraw(); } });
   const daily = new Map(s.history.map(p => [day(p[0]), p]));
