@@ -99,7 +99,7 @@ Promise.all([get("signals"), get("score")]).then(([scan, test]) => {
   const word = (k, side) => side > 0 ? items[k].bull : items[k].bear;
   const reason = s => Object.entries(s.parts).sort((a, b) => items[b[0]].points - items[a[0]].points).map(([k, v]) => `${signed(v * items[k].points)} ${word(k, v)}`).join("；") || "–";
   const ranked = [...scan.stocks].sort((a, b) => b.score - a.score || a.s.localeCompare(b.s));
-  $("when").textContent = `按 ${scan.date} 美股收盘评分 · 共 ${ranked.length} 只 OKX 可交易美股 · 工作日收盘后更新`;
+  $("when").textContent = `按 ${scan.date} 美股收盘评分 · 共 ${ranked.length} 只 OKX 可交易美股 · 收盘后第二天下午到晚上更新（北京时间）`;
   const high = ranked.filter(s => s.score >= 40), low = ranked.filter(s => s.score <= -40).reverse();
   const live = ["AAPL", "NVDA", "TSLA", "MSFT", "GOOGL"];
   const views = { high: [`+40 分以上：${high.length} 只`, high], low: [`−40 分以下：${low.length} 只（回测不支持做空）`, low],

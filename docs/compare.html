@@ -113,6 +113,9 @@ const pct = (v, d = 2) => { const r = +(v * 100).toFixed(d); return (r > 0 ? "+"
 const time = (ts, opts) => new Date(ts).toLocaleString("zh-CN", { hour12: false, timeZone: "Asia/Shanghai", ...opts });
 const minute = ts => time(ts, { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
 const day = ts => time(ts, { year: "numeric", month: "2-digit", day: "2-digit" });
+const beijing = hour => {  // 纽约的钟点换成北京时间，夏令时自动早一小时
+  const clock = zone => new Date(new Date().toLocaleString("en-US", { timeZone: zone }));
+  return hour + Math.round((clock("Asia/Shanghai") - clock("America/New_York")) / 36e5); };
 const get = n => fetch(`data/${n}.json?t=${Date.now()}`).then(r => r.ok ? r.json() : null).catch(() => null);
 function el(tag, text, attrs = {}) {
   const node = document.createElement(tag);
@@ -141,7 +144,7 @@ function showLive(s) {
   let focus = ours.includes("safe") ? "safe" : ours[0];
   const series = () => [focus, "qqq", ...ours.filter(k => k !== focus)].map(k => [name(k), k === focus ? "--s1" : k === "qqq" ? "--ink" : "--quiet", col(k)]);
   $("live").hidden = false;
-  $("updated").textContent = `更新于 ${minute(s.ts)}（北京时间）· 只在美股交易时间更新 · ${day(s.started)} 开始` + (s.freeze ? ` · 规则冻结到 ${s.freeze.until}` : "");
+  $("updated").textContent = `更新于 ${minute(s.ts)}（北京时间）· 只在美股开盘时更新，现在是北京时间 ${beijing(9)}:30 到次日 ${beijing(16) - 24}:00 · ${day(s.started)} 开始` + (s.freeze ? ` · 规则冻结到 ${s.freeze.until}` : "");
   const idle = Math.floor((Date.now() - s.ts) / 864e5), notes = [...s.notes];
   if (s.freeze && s.freeze.changed.length) notes.unshift(`规则和冻结时不一样：${s.freeze.changed.join("、")}`);
   if (idle >= 5) notes.unshift(`已经 ${idle} 天没有更新，请到 GitHub 的 Actions 页面查看运行情况。`);
