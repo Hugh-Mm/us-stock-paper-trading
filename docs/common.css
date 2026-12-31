@@ -1,0 +1,67 @@
+/* 四个网页共用。以黑白灰为主：蓝色只用于链接和选中的曲线，黄色只用于提醒。 */
+:root {
+  color-scheme: light dark;
+  --page: #f6f6f5; --surface: #ffffff; --ink: #191919; --ink-2: #666666; --line: #e4e4e2;
+  --blue: #2370cd; --quiet: #b3b3af; --warn: #fbb315; --shade: rgb(0 0 0 / .09);
+}
+@media (prefers-color-scheme: dark) {
+  :root { --page: #101010; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c; --line: #303030;
+    --blue: #4a9af0; --quiet: #5c5c5c; --shade: rgb(255 255 255 / .13); }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink);
+  font: 15px/1.55 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; }
+main { max-width: 960px; margin: 0 auto; padding: 28px 16px 56px; }
+h1 { font-size: 22px; margin: 0; }
+h2 { font-size: 16px; margin: 0 0 12px; }
+p { margin: 0; }
+a { color: var(--blue); }
+ol { margin: 0; padding-left: 20px; }
+li + li { margin-top: 6px; }
+details { margin-top: 10px; }
+summary { cursor: pointer; color: var(--ink-2); font-size: 13px; }
+.muted { color: var(--ink-2); font-size: 13px; }
+.above { margin-bottom: 8px; }
+.below { margin-top: 10px; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 18px; margin-top: 16px; }
+.note { border-left: 4px solid var(--warn); }
+.head { display: flex; flex-wrap: wrap; gap: 8px 16px; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+.head h2 { margin: 0; }
+button { font: inherit; font-size: 13px; color: var(--ink-2); background: none; border: 1px solid transparent; border-radius: 6px; padding: 3px 10px; cursor: pointer; }
+button[aria-pressed=true] { color: var(--ink); border-color: var(--line); background: var(--page); }
+:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+
+/* 表格放不下时可以左右滑动，边上的阴影提示还有内容 */
+.scroll { overflow-x: auto; background:
+  linear-gradient(to right, var(--surface) 40%, transparent) left / 36px 100% no-repeat local,
+  linear-gradient(to left, var(--surface) 40%, transparent) right / 36px 100% no-repeat local,
+  linear-gradient(to right, var(--shade), transparent) left / 12px 100% no-repeat,
+  linear-gradient(to left, var(--shade), transparent) right / 12px 100% no-repeat; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { padding: 8px 10px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--line); }
+th { font-size: 13px; font-weight: 500; color: var(--ink-2); }
+th:first-child, td:first-child { text-align: left; padding-left: 0; }
+th:last-child, td:last-child { padding-right: 2px; }
+tr:last-child td { border-bottom: 0; }
+tr.more td { border-bottom: 0; }  /* 下一行是它的补充说明 */
+td.detail { white-space: normal; color: var(--ink-2); font-size: 13px; padding-top: 0; }
+table.words th, table.words td { text-align: left; white-space: normal; }
+
+/* 折线图 */
+#plot { position: relative; margin-top: 8px; }
+#plot svg { display: block; width: 100%; height: 280px; touch-action: pan-y; }
+#plot text { fill: var(--ink-2); font-size: 12px; }
+#tip { position: absolute; top: 4px; pointer-events: none; background: var(--surface); border: 1px solid var(--line);
+  border-radius: 8px; padding: 8px 10px; font-size: 13px; white-space: nowrap; box-shadow: 0 4px 14px rgb(0 0 0 / .12); }
+.key { display: inline-block; width: 16px; height: 2px; border-radius: 1px; vertical-align: middle; margin-right: 6px; }
+.ink::before { content: "黑"; }
+@media (prefers-color-scheme: dark) { .ink::before { content: "白"; } }
+
+@media (max-width: 480px) {
+  main { padding: 20px 12px 48px; }
+  .card { padding: 16px 14px; }
+  table { font-size: 14px; }
+  th { font-size: 12px; }
+  th, td { padding: 8px 6px; }
+  table.names td:first-child { white-space: normal; min-width: 5em; }  /* 名字长的折行，给数字让地方 */
+}

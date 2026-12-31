@@ -4,55 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>规则与组合对比</title>
+<link rel="stylesheet" href="common.css">
 <style>
-:root {
-  color-scheme: light dark;
-  --page: #f6f6f5; --surface: #ffffff; --ink: #191919; --ink-2: #666666; --line: #e4e4e2;
-  --s1: #257de0; --quiet: #b3b3af; --warn: #fbb315;
-}
-@media (prefers-color-scheme: dark) {
-  :root { --page: #101010; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c; --line: #303030;
-    --s1: #338ced; --quiet: #5c5c5c; }
-}
-* { box-sizing: border-box; }
-body { margin: 0; background: var(--page); color: var(--ink);
-  font: 15px/1.55 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; }
-main { max-width: 960px; margin: 0 auto; padding: 28px 16px 56px; }
-h1 { font-size: 22px; margin: 0; }
-h2 { font-size: 16px; margin: 0 0 12px; }
-p { margin: 0; }
-a { color: var(--s1); }
-.muted { color: var(--ink-2); font-size: 13px; }
-.card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 18px; margin-top: 16px; }
-.hero { font-size: 40px; font-weight: 650; line-height: 1.2; margin: 2px 0 4px; }
-.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 14px; margin-top: 18px;
-  border-top: 1px solid var(--line); padding-top: 14px; }
-.tiles b { display: block; font-size: 18px; font-weight: 600; }
-.note { border-left: 4px solid var(--warn); }
-.head { display: flex; flex-wrap: wrap; gap: 8px 16px; justify-content: space-between; align-items: center; margin-bottom: 8px; }
-.head h2 { margin: 0; }
-.ranges button { font: inherit; font-size: 13px; color: var(--ink-2); background: none; border: 1px solid transparent;
-  border-radius: 6px; padding: 3px 10px; cursor: pointer; }
-.ranges button[aria-pressed=true] { color: var(--ink); border-color: var(--line); background: var(--page); }
-.key { display: inline-block; width: 16px; height: 2px; border-radius: 1px; vertical-align: middle; margin-right: 6px; }
-#plot { position: relative; margin-top: 8px; }
-#plot svg { display: block; width: 100%; height: 280px; touch-action: pan-y; }
-#plot svg:focus-visible { outline: 2px solid var(--s1); outline-offset: 2px; }
-#plot text { fill: var(--ink-2); font-size: 12px; }
-#tip { position: absolute; top: 4px; pointer-events: none; background: var(--surface); border: 1px solid var(--line);
-  border-radius: 8px; padding: 8px 10px; font-size: 13px; white-space: nowrap; box-shadow: 0 4px 14px rgb(0 0 0 / .12); }
-.scroll { overflow-x: auto; }
-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
-th, td { padding: 8px 10px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--line); }
-th { font-size: 13px; font-weight: 500; color: var(--ink-2); }
-th:first-child, td:first-child { text-align: left; padding-left: 0; }
-tr:last-child td { border-bottom: 0; }
-details { margin-top: 10px; }
-summary { cursor: pointer; color: var(--ink-2); font-size: 13px; }
-td.wrap { white-space: normal; min-width: 210px; }
-td.now { font-weight: 650; outline: 1.5px solid var(--ink); outline-offset: -4px; border-radius: 8px; }
-ol { margin: 0; padding-left: 20px; }
-li + li { margin-top: 6px; }
+td.now { font-weight: 650; outline: 1.5px solid var(--ink); outline-offset: -2px; border-radius: 8px; }
 </style>
 </head>
 <body>
@@ -65,25 +19,25 @@ li + li { margin-top: 6px; }
     <section class="card">
       <h2>实时成绩</h2>
       <div class="scroll"><table id="score"></table></div>
-      <p class="muted" id="judge" style="margin-top:10px"></p>
+      <p class="muted below" id="judge"></p>
     </section>
     <section class="card">
-      <div class="head"><h2>权益曲线</h2><div class="ranges" id="ranges" role="group" aria-label="时间范围"></div></div>
-      <div class="ranges" id="legend" role="group" aria-label="突出显示哪个账户"></div>
-      <p class="muted" style="margin-top:6px">蓝线是选中的账户，<span id="black">黑</span>线是持有 QQQ，灰线是其他账户。</p>
+      <div class="head"><h2>权益曲线</h2><div id="ranges" role="group" aria-label="时间范围"></div></div>
+      <div id="legend" role="group" aria-label="突出显示哪个账户"></div>
+      <p class="muted" style="margin-top:6px">蓝线是选中的账户，<span class="ink"></span>线是持有 QQQ，灰线是其他账户。</p>
       <div id="plot"></div>
-      <details><summary>用表格查看（每天最后一次记录）</summary><div class="scroll"><table id="daily"></table></div></details>
+      <details><summary>用表格查看（每个交易日最后一次记录）</summary><div class="scroll"><table id="daily"></table></div></details>
     </section>
     <section class="card" id="state" hidden>
       <h2>市场状态</h2>
       <p id="stateNow"></p>
       <p class="muted" id="stateNext" style="margin:4px 0 8px"></p>
       <div class="scroll"><table id="cells"></table></div>
-      <p class="muted" id="stateNote" style="margin-top:10px"></p>
+      <p class="muted below" id="stateNote"></p>
     </section>
     <section class="card">
-      <div class="head"><h2>当前持仓</h2><div class="ranges" id="books" role="group" aria-label="规则"></div></div>
-      <p class="muted" id="rule" style="margin-bottom:8px"></p>
+      <div class="head"><h2>当前持仓</h2><div id="books" role="group" aria-label="规则"></div></div>
+      <p class="muted above" id="rule"></p>
       <div class="scroll"><table id="holdings"></table></div>
     </section>
   </div>
@@ -101,107 +55,80 @@ li + li { margin-top: 6px; }
   </section>
   <section class="card" id="past" hidden>
     <h2>历史回测（不是模拟盘成绩）</h2>
-    <div class="scroll"><table id="history"></table></div>
-    <p class="muted" id="pastNote" style="margin-top:10px"></p>
+    <div class="scroll"><table id="history" class="names"></table></div>
+    <p class="muted below" id="pastNote"></p>
   </section>
 </main>
+<script src="common.js"></script>
 <script src="chart.js"></script>
 <script>
-const $ = id => document.getElementById(id);
-const usd = (v, d = 2) => (v < 0 ? "−$" : "$") + Math.abs(v).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
-const pct = (v, d = 2) => { const r = +(v * 100).toFixed(d); return (r > 0 ? "+" : r < 0 ? "−" : "") + Math.abs(r).toFixed(d) + "%"; };
-const time = (ts, opts) => new Date(ts).toLocaleString("zh-CN", { hour12: false, timeZone: "Asia/Shanghai", ...opts });
-const minute = ts => time(ts, { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
-const day = ts => time(ts, { year: "numeric", month: "2-digit", day: "2-digit" });
 const beijing = hour => {  // 纽约的钟点换成北京时间，夏令时自动早一小时
   const clock = zone => new Date(new Date().toLocaleString("en-US", { timeZone: zone }));
   return hour + Math.round((clock("Asia/Shanghai") - clock("America/New_York")) / 36e5); };
-const get = n => fetch(`data/${n}.json?t=${Date.now()}`).then(r => r.ok ? r.json() : null).catch(() => null);
-function el(tag, text, attrs = {}) {
-  const node = document.createElement(tag);
-  if (text != null) node.textContent = text;
-  for (const k in attrs) node.setAttribute(k, attrs[k]);
-  return node;
-}
-function table(id, heads, rows, wrap = -1) {
-  const head = el("tr"), top = el("thead"), body = el("tbody");
-  heads.forEach(h => head.append(el("th", h, { scope: "col" }))); top.append(head);
-  rows.forEach(r => { const tr = el("tr"); r.forEach((c, i) => tr.append(el("td", c, i === wrap ? { class: "wrap" } : {}))); body.append(tr); });
-  if (!rows.length) { const tr = el("tr"); tr.append(el("td", "暂无", { colspan: heads.length })); body.append(tr); }
-  $(id).replaceChildren(top, body);
-}
-function choices(id, options, pick, first = 0) {
-  const buttons = options.map(([name, value], i) => {
-    const b = el("button", name, { type: "button", "aria-pressed": i === first });
-    b.onclick = () => { buttons.forEach(o => o.setAttribute("aria-pressed", o === b)); pick(value); };
-    return b; });
-  $(id).replaceChildren(...buttons);
-  pick(options[first][1]);
-}
+
 function showLive(s) {
-  const cols = Object.keys(s.books), keys = [...cols.filter(k => k !== "qqq"), "qqq"], col = k => cols.indexOf(k) + 1, name = k => k === "qqq" ? "持有 QQQ（对照）" : s.rules[k][0], start = s.start_cash;
-  const ours = keys.filter(k => k !== "qqq");
-  let focus = ours.includes("safe") ? "safe" : ours[0];
-  const series = () => [focus, "qqq", ...ours.filter(k => k !== focus)].map(k => [name(k), k === focus ? "--s1" : k === "qqq" ? "--ink" : "--quiet", col(k)]);
+  // history 每行：[时间, 各账户权益…]，顺序和 books 相同；对照 QQQ 排在最后显示
+  const cols = Object.keys(s.books), ours = cols.filter(k => k !== "qqq"), keys = [...ours, "qqq"], start = s.start_cash;
+  const col = k => cols.indexOf(k) + 1, name = k => k === "qqq" ? "持有 QQQ" : s.rules[k][0];
   $("live").hidden = false;
   $("updated").textContent = `更新于 ${minute(s.ts)}（北京时间）· 只在美股开盘时更新，现在是北京时间 ${beijing(9)}:30 到次日 ${beijing(16) - 24}:00 · ${day(s.started)} 开始` + (s.freeze ? ` · 规则冻结到 ${s.freeze.until}` : "");
-  const idle = Math.floor((Date.now() - s.ts) / 864e5), notes = [...s.notes];
-  if (s.freeze && s.freeze.changed.length) notes.unshift(`规则和冻结时不一样：${s.freeze.changed.join("、")}`);
-  if (idle >= 5) notes.unshift(`已经 ${idle} 天没有更新，请到 GitHub 的 Actions 页面查看运行情况。`);
-  if (notes.length) { $("notes").hidden = false; $("notes").replaceChildren(...notes.map(n => el("p", "⚠ " + n))); }
-  // 后加入的账户只和它起步以后的 QQQ 比
-  const behind = k => s.books.qqq.equity / (s.books[k].base || start) - 1;
+  remind(s, 5);
+
+  const during = k => s.books.qqq.equity / (s.books[k].base || start) - 1;  // 账户起步以来 QQQ 的涨跌，后加入的从加入时算
   table("score", ["账户", "权益", "收益", "比 QQQ", "最大回撤"], keys.map(k => {
     let peak = start, drop = 0;
     for (const row of s.history) { peak = Math.max(peak, row[col(k)]); drop = Math.min(drop, row[col(k)] / peak - 1); }
     const e = s.books[k].equity;
-    return [name(k), usd(e), pct(e / start - 1), k === "qqq" ? "–" : pct(e / start - 1 - behind(k)), pct(drop)]; }));
+    return [name(k), usd(e, 0), pct(e / start - 1), k === "qqq" ? "–" : pct(e / start - 1 - during(k)), pct(drop)]; }));
   const days = Math.floor((s.ts - s.started) / 864e5);
-  $("judge").textContent = days < 180 ? `已运行 ${days} 天。不满 6 个月，差距多半是运气，先不要下结论。` : days < 365 ? `已运行 ${days} 天，可以初步比较，满 12 个月再下结论。` : `已运行 ${days} 天，可以按下面的办法下结论。`;
-  let range = 0, width = innerWidth;
-  const redraw = () => draw($("plot"), range ? s.history.filter(p => p[0] >= s.ts - range * 864e5) : s.history, series());
-  $("black").textContent = matchMedia("(prefers-color-scheme: dark)").matches ? "白" : "黑";
-  choices("legend", ours.map(k => [name(k), k]), k => { focus = k; redraw(); }, ours.indexOf(focus));
-  choices("ranges", [["全部", 0], ["30 天", 30], ["7 天", 7]], d => { range = d; redraw(); });
-  addEventListener("resize", () => { if (innerWidth !== width) { width = innerWidth; redraw(); } });
-  const daily = new Map(s.history.map(p => [day(p[0]), p]));
-  table("daily", ["日期", ...keys.map(name)], [...daily].reverse().map(([d, p]) => [d, ...keys.map(k => usd(p[col(k)]))]));
+  $("judge").textContent = `已运行 ${days} 天` + (days < 180 ? "。不满 6 个月，差距多半是运气，先不要下结论。" : days < 365 ? "，可以初步比较，满 12 个月再下结论。" : "，可以按下面的办法下结论。");
+
+  curve(s.history, ours.map(k => [name(k), k]), focus => [focus, "qqq", ...ours.filter(k => k !== focus)]
+    .map(k => [name(k), k === focus ? "--blue" : k === "qqq" ? "--ink" : "--quiet", col(k)]), Math.max(0, ours.indexOf("safe")));
+  const daily = new Map(s.history.map(p => [day(p[0], "America/New_York"), p]));  // 一个交易日跨北京时间两天，所以按美东日期分
+  table("daily", ["美股日期", ...keys.map(name)], [...daily].reverse().map(([d, p]) => [d, ...keys.map(k => usd(p[col(k)], 0))]));
+
   choices("books", keys.map(k => [k === "qqq" ? "QQQ" : name(k), k]), k => {
-    const facts = Object.fromEntries((s.picks[k] || []).map(x => [x[0], x])), book = s.books[k];
+    const book = s.books[k], facts = Object.fromEntries((s.picks[k] || []).map(x => [x[0], x]));
+    const held = Object.entries(book.positions).sort((a, b) => b[1].qty * b[1].last - a[1].qty * a[1].last);
+    const row = ([n, p]) => [n, usd(p.last), usd(p.qty * p.last, 0), pct(p.last / p.entry - 1)], first = ["股票", "现价", "市值", "浮动盈亏"];
     if (k === "safe") {
-      const [on, gap] = s.trend, [fearDay, fear] = s.fear || ["", null], total = book.equity, cash = !Object.keys(book.positions).length;
-      $("rule").textContent = `${s.rules[k][1]}。${on} 收盘，QQQ 在 200 日线${gap > 0 ? "上" : "下"}方 ${Math.abs(gap * 100).toFixed(1)}%` + (fear == null ? "。" : `；VIX ${fear.toFixed(1)}（${fearDay}）。现在${cash ? "空仓" : "满仓"}。`);
-      return table("holdings", ["持仓", "占比", "现价", "市值", "浮动盈亏"], Object.entries(book.positions).sort((a, b) => b[1].qty * b[1].last - a[1].qty * a[1].last)
-        .map(([n, p]) => [n, (p.qty * p.last / total * 100).toFixed(1) + "%", usd(p.last), usd(p.qty * p.last), pct(p.last / p.entry - 1)]));
+      const [on, gap] = s.trend, [fearDay, fear] = s.fear || [];
+      $("rule").textContent = `${s.rules[k][1]}。${on} 收盘，QQQ 在 200 日线${gap > 0 ? "上" : "下"}方 ${Math.abs(gap * 100).toFixed(1)}%` + (fear == null ? "。" : `；VIX ${fear.toFixed(1)}（${fearDay}）。`) + `现在${held.length ? "满仓" : "空仓"}。`;
+      return table("holdings", [...first, "占比"], held.map(x => [...row(x), (x[1].qty * x[1].last / book.equity * 100).toFixed(1) + "%"]), { empty: "目前空仓" });
     }
-    $("rule").textContent = k === "qqq" ? "开始时买入，之后不动。" : `${s.rules[k][1]}。右边三列是选股时（${book.signal || s.signal} 收盘）的数值，上市不满半年的没有。`;
-    table("holdings", ["股票", "现价", "市值", "浮动盈亏", "半年涨幅", "年化波动", "RSI"], Object.entries(book.positions)
-      .sort((a, b) => b[1].qty * b[1].last - a[1].qty * a[1].last)
-      .map(([n, p]) => [n, usd(p.last), usd(p.qty * p.last), pct(p.last / p.entry - 1), ...(facts[n] && facts[n][1] != null ? [pct(facts[n][1], 0), (facts[n][2] * 100).toFixed(0) + "%", facts[n][3].toFixed(0)] : ["–", "–", "–"])]));
+    if (k === "qqq") { $("rule").textContent = "开始时买入，之后不动。"; return table("holdings", first, held.map(row)); }
+    $("rule").textContent = `${s.rules[k][1]}。右边三列是选股时（${book.signal} 收盘）的数值，上市不满半年的没有。`;
+    table("holdings", [...first, "半年涨幅", "年化波动", "RSI"], held.map(x => { const f = facts[x[0]];
+      return [...row(x), ...(f && f[1] != null ? [pct(f[1], 0), (f[2] * 100).toFixed(0) + "%", f[3].toFixed(0)] : ["–", "–", "–"])]; }));
   });
 }
+
 function showState(s, history) {
-  if (!s.trend || !s.fear || !history) return;
   const weak = s.trend[1] < 0, vix = s.fear[1], level = vix <= 20 ? 0 : vix <= 30 ? 1 : 2, out = weak && level === 1;
-  const cell = history.cells.find(c => c.weak === weak && c.fear === level);
+  const cell = (w, f) => history.cells.find(c => c.weak === w && c.fear === f);
   $("state").hidden = false;
   $("stateNow").textContent = `大盘${weak ? "弱" : "强"}，${["不恐慌", "中等恐慌", "极度恐慌"][level]}：攻守组合${out ? "空仓" : "满仓"}。QQQ 在 200 日线${weak ? "下" : "上"}方 ${Math.abs(s.trend[1] * 100).toFixed(1)}%，恐慌指数 VIX ${vix.toFixed(1)}。`;
   $("stateNext").textContent = out ? "QQQ 收盘站回 200 日线，或者 VIX 降到 20 以下、升过 30，下一个交易日买回。"
     : weak ? (level === 0 ? "VIX 收盘升过 20 而大盘还没转强，下一个交易日空仓。" : "VIX 收盘降回 20～30 而大盘还没转强，下一个交易日空仓。")
       : "QQQ 收盘跌破 200 日线、同时 VIX 在 20～30，下一个交易日空仓。";
-  const row = w => [w ? "大盘弱" : "大盘强", ...[0, 1, 2].map(k => pct(history.cells.find(c => c.weak === w && c.fear === k).all, 0))];
-  table("cells", ["", "VIX 低于 20", "20～30", "高于 30"], [row(false), row(true)]);
+  table("cells", ["", "VIX 低于 20", "20～30", "高于 30"], [false, true].map(w => [w ? "大盘弱" : "大盘强", ...[0, 1, 2].map(f => pct(cell(w, f).all, 0))]));
   $("cells").rows[weak ? 2 : 1].cells[level + 1].className = "now";
-  $("stateNote").textContent = `表里是 QQQ 之后一年的平均收益；大盘强弱看 QQQ 在 200 日线上还是下。框出的是现在的状态，历史上之后一年有 ${(cell.up * 100).toFixed(0)}% 的时候上涨。1990 年至 ${history.through}，任何一天之后一年平均 ${pct(history.any, 0)}。只有“大盘弱、VIX 20～30”时攻守组合空仓，它的低收益主要来自 2000–2002 年，2011 年以后同样状态是 ${pct(history.cells.find(c => c.weak && c.fear === 1).late, 0)}。`;
+  $("stateNote").textContent = `表里是 QQQ 之后一年的平均收益；大盘强弱看 QQQ 在 200 日线上还是下。框出的是现在的状态，历史上之后一年有 ${(cell(weak, level).up * 100).toFixed(0)}% 的时候上涨。1990 年至 ${history.through}，任何一天之后一年平均 ${pct(history.any, 0)}。只有“大盘弱、VIX 20～30”时攻守组合空仓，它的低收益主要来自 2000–2002 年，2011 年以后同样状态是 ${pct(cell(true, 1).late, 0)}。`;
 }
+
+function showPast(past) {
+  $("past").hidden = false;
+  table("history", ["方案", "年化", "最大回撤", "夏普", "最差一年", "一年胜率"], past.rows.map(r => [r[0], pct(r[1], 1), pct(r[2], 1), r[3].toFixed(2), pct(r[6], 0), r[0] === "持有 QQQ" ? "–" : (r[8] * 100).toFixed(0) + "%"]));
+  $("pastNote").textContent = `2011 年 2 月至 ${past.through}，每个月只用当时的纳指 100 成分股，已扣交易成本。“一年胜率”是任意一天买入、拿满一年跑赢 QQQ 的比例。少数后来被收购的公司没有行情，结果略偏乐观。`;
+}
+
 Promise.all([get("compare"), get("rules"), get("regime")]).then(([s, past, regime]) => {
-  if (s && s.ts) { showLive(s); showState(s, regime); } else $("updated").textContent = "还没有开始，美股开盘后第一次运行时建仓。";
-  if (past) {
-    $("past").hidden = false;
-    table("history", ["方案", "年化", "最大回撤", "夏普", "最差一年", "一年跑赢 QQQ 的概率"], past.rows.map(r => [r[0], pct(r[1], 1), pct(r[2], 1), r[3].toFixed(2), pct(r[6], 0), r[0] === "持有 QQQ" ? "–" : (r[8] * 100).toFixed(0) + "%"]));
-    $("pastNote").textContent = `2011 年 2 月至 ${past.through}，每个月只用当时的纳指 100 成分股，已扣交易成本。少数后来被收购的公司没有行情，结果略偏乐观。`;
-  }
-});
+  if (past) showPast(past);
+  if (!s) throw new Error("账户数据没有读到");
+  showLive(s);
+  if (s.trend && s.fear && regime) showState(s, regime);
+}).catch(e => { console.error(e); $("updated").textContent = FAILED; });
 </script>
 </body>
 </html>

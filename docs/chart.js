@@ -1,5 +1,4 @@
-// 折线图：模拟盘和规则对比两个页面共用。points 每行 [时间, 值, 值…]；series 每项 [名称, 颜色变量, 列号]。
-// 依赖页面里的 el、usd、time、minute。
+// 折线图：模拟盘和规则对比两个网页共用，依赖 common.js。points 每行 [时间, 值, 值…]；series 每项 [名称, 颜色变量, 列号]。
 function svg(tag, attrs, text) {
   const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
   for (const k in attrs) node.setAttribute(k, attrs[k]);
@@ -14,10 +13,10 @@ function ticks(lo, hi, n) {
 }
 function draw(plot, points, series) {
   const W = plot.clientWidth || 600, H = 280, L = 58, R = 14, T = 10, B = 26;
-  if (points.length < 2) { plot.replaceChildren(el("p", "记录还太少，再跑一轮后开始画线。", { class: "muted" })); return; }
-  const lines = series.filter(s => points[0][s[2]] != null);
-  const all = points.flatMap(p => lines.map(s => p[s[2]]));
-  let lo = Math.min(...all), hi = Math.max(...all);
+  if (points.length < 2) { plot.replaceChildren(el("p", "这段时间的记录还太少，画不出线。", { class: "muted" })); return; }
+  const lines = series.filter(([, , k]) => points.some(p => p[k] != null));
+  let lo = Infinity, hi = -Infinity;
+  for (const p of points) for (const [, , k] of lines) if (p[k] != null) { lo = Math.min(lo, p[k]); hi = Math.max(hi, p[k]); }
   const pad = Math.max((hi - lo) * .08, hi * .001); lo -= pad; hi += pad;
   const t0 = points[0][0], t1 = points.at(-1)[0];
   const x = t => L + (t - t0) / (t1 - t0) * (W - L - R), y = v => T + (hi - v) / (hi - lo) * (H - T - B);
@@ -33,10 +32,13 @@ function draw(plot, points, series) {
     root.append(svg("text", { x: x(t), y: H - 6, "text-anchor": i === 0 ? "start" : i === count - 1 ? "end" : "middle" },
       time(t, short ? { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" } : { month: "numeric", day: "numeric" })));
   }
-  for (const [, color, k] of [...lines].reverse()) {
-    root.append(svg("path", { d: points.map((p, i) => (i ? "L" : "M") + x(p[0]).toFixed(1) + " " + y(p[k]).toFixed(1)).join(""),
-      fill: "none", stroke: `var(${color})`, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
-  }
+  const path = k => {  // 缺数据的地方断开
+    let pen = "M", d = "";
+    for (const p of points) { if (p[k] == null) pen = "M"; else { d += pen + x(p[0]).toFixed(1) + " " + y(p[k]).toFixed(1); pen = "L"; } }
+    return d;
+  };
+  for (const [, color, k] of [...lines].reverse())
+    root.append(svg("path", { d: path(k), fill: "none", stroke: `var(${color})`, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
   const cross = svg("g", { visibility: "hidden" }), hair = svg("line", { y1: T, y2: H - B, stroke: "var(--ink-2)" });
   const dots = lines.map(([, c]) => svg("circle", { r: 4, fill: `var(${c})`, stroke: "var(--surface)", "stroke-width": 2 }));
   cross.append(hair, ...dots); root.append(cross);
@@ -45,9 +47,9 @@ function draw(plot, points, series) {
   const show = i => {
     at = i; const p = points[i], px = x(p[0]);
     hair.setAttribute("x1", px); hair.setAttribute("x2", px);
-    dots.forEach((d, j) => { d.setAttribute("cx", px); d.setAttribute("cy", y(p[lines[j][2]])); });
+    dots.forEach((d, j) => { const v = p[lines[j][2]]; d.setAttribute("cx", px); d.setAttribute("cy", v == null ? -9 : y(v)); });
     cross.setAttribute("visibility", "visible");
-    tip.replaceChildren(el("div", minute(p[0]), { class: "muted" }), ...lines.map(([name, c, k]) => {
+    tip.replaceChildren(el("div", minute(p[0]), { class: "muted" }), ...lines.filter(([, , k]) => p[k] != null).map(([name, c, k]) => {
       const row = el("div"); row.append(el("span", null, { class: "key", style: `background:var(${c})` }), el("b", usd(p[k])),
         el("span", " " + name, { class: "muted" })); return row; }));
     tip.hidden = false;
@@ -62,12 +64,25 @@ function draw(plot, points, series) {
   };
   root.addEventListener("pointermove", move);
   root.addEventListener("pointerdown", move);
-  root.addEventListener("pointerleave", hide);
+  // 手指松开也会触发 pointerleave，所以只有鼠标移走才收起；手指点别处或滑动页面时收起
+  root.addEventListener("pointerleave", e => { if (e.pointerType === "mouse") hide(); });
+  root.addEventListener("pointercancel", hide);
   root.addEventListener("focus", () => show(at));
   root.addEventListener("blur", hide);
   root.addEventListener("keydown", e => {
     const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
     if (d) { e.preventDefault(); show(Math.max(0, Math.min(points.length - 1, at + d))); }
   });
+  plot.collapse = hide;
   plot.replaceChildren(root, tip);
+}
+addEventListener("pointerdown", e => { const plot = $("plot"); if (plot && plot.collapse && !plot.contains(e.target)) plot.collapse(); });
+
+// 带时间范围和图例的曲线：line(选中的列号) 返回 series，names 是图例按钮 [名称, 列号]，黑线固定不进图例
+function curve(history, names, line, first = 0) {
+  let days = 0, focus = names[first][1], width = innerWidth;
+  const end = history.at(-1)[0], redraw = () => draw($("plot"), days ? history.filter(p => p[0] >= end - days * 864e5) : history, line(focus));
+  choices("legend", names, k => { focus = k; redraw(); }, first);
+  choices("ranges", [["全部", 0], ["30 天", 30], ["7 天", 7]], d => { days = d; redraw(); });
+  addEventListener("resize", () => { if (innerWidth !== width) { width = innerWidth; redraw(); } });
 }

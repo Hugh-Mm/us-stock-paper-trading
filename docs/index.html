@@ -4,52 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>美股模拟盘</title>
+<link rel="stylesheet" href="common.css">
 <style>
-:root {
-  color-scheme: light dark;
-  --page: #f6f6f5; --surface: #ffffff; --ink: #191919; --ink-2: #666666; --line: #e4e4e2;
-  --s1: #257de0; --quiet: #b3b3af; --warn: #fbb315;
-}
-@media (prefers-color-scheme: dark) {
-  :root { --page: #101010; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c; --line: #303030;
-    --s1: #338ced; --quiet: #5c5c5c; }
-}
-* { box-sizing: border-box; }
-body { margin: 0; background: var(--page); color: var(--ink);
-  font: 15px/1.55 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; }
-main { max-width: 960px; margin: 0 auto; padding: 28px 16px 56px; }
-h1 { font-size: 22px; margin: 0; }
-h2 { font-size: 16px; margin: 0 0 12px; }
-p { margin: 0; }
-a { color: var(--s1); }
-.muted { color: var(--ink-2); font-size: 13px; }
-.card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 18px; margin-top: 16px; }
 .hero { font-size: 40px; font-weight: 650; line-height: 1.2; margin: 2px 0 4px; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 14px; margin-top: 18px;
   border-top: 1px solid var(--line); padding-top: 14px; }
 .tiles b { display: block; font-size: 18px; font-weight: 600; }
-.note { border-left: 4px solid var(--warn); }
-.head { display: flex; flex-wrap: wrap; gap: 8px 16px; justify-content: space-between; align-items: center; margin-bottom: 8px; }
-.head h2 { margin: 0; }
-.ranges button { font: inherit; font-size: 13px; color: var(--ink-2); background: none; border: 1px solid transparent;
-  border-radius: 6px; padding: 3px 10px; cursor: pointer; }
-.ranges button[aria-pressed=true] { color: var(--ink); border-color: var(--line); background: var(--page); }
-.legend { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 13px; color: var(--ink-2); }
-.key { display: inline-block; width: 16px; height: 2px; border-radius: 1px; vertical-align: middle; margin-right: 6px; }
-#plot { position: relative; margin-top: 8px; }
-#plot svg { display: block; width: 100%; height: 280px; touch-action: pan-y; }
-#plot svg:focus-visible { outline: 2px solid var(--s1); outline-offset: 2px; }
-#plot text { fill: var(--ink-2); font-size: 12px; }
-#tip { position: absolute; top: 4px; pointer-events: none; background: var(--surface); border: 1px solid var(--line);
-  border-radius: 8px; padding: 8px 10px; font-size: 13px; white-space: nowrap; box-shadow: 0 4px 14px rgb(0 0 0 / .12); }
-.scroll { overflow-x: auto; }
-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
-th, td { padding: 8px 10px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--line); }
-th { font-size: 13px; font-weight: 500; color: var(--ink-2); }
-th:first-child, td:first-child { text-align: left; padding-left: 0; }
-tr:last-child td { border-bottom: 0; }
-details { margin-top: 10px; }
-summary { cursor: pointer; color: var(--ink-2); font-size: 13px; }
 </style>
 </head>
 <body>
@@ -68,12 +28,12 @@ summary { cursor: pointer; color: var(--ink-2); font-size: 13px; }
     </section>
 
     <section class="card">
-      <div class="head"><h2>收益曲线</h2><div class="ranges" id="ranges" role="group" aria-label="时间范围"></div></div>
-      <div class="ranges" id="legend" role="group" aria-label="突出显示哪条线"></div>
-      <p class="muted" style="margin-top:6px">蓝线是选中的，<span id="black">黑</span>线是只持有 SPY，灰线是其余两条。</p>
+      <div class="head"><h2>收益曲线</h2><div id="ranges" role="group" aria-label="时间范围"></div></div>
+      <div id="legend" role="group" aria-label="突出显示哪条线"></div>
+      <p class="muted" style="margin-top:6px">蓝线是选中的，<span class="ink"></span>线是只持有 SPY，灰线是其余两条。</p>
       <div id="plot"></div>
-      <details><summary>用表格查看（每天最后一次记录）</summary><div class="scroll"><table id="equityTable"></table></div></details>
-      <p class="muted" style="margin-top:10px">等权持有和 SPY 从同一时刻、同样本金开始，不计手续费和资金费。2026-12-22 晚本账户由 1 倍改为 5 倍，随后改为 2 倍；“同规则 1 倍”从最初的账户接着跑。</p>
+      <details><summary>用表格查看（每天最后一次记录）</summary><div class="scroll"><table id="daily"></table></div></details>
+      <p class="muted below">等权持有和 SPY 从同一时刻、同样本金开始，不计手续费和资金费。2026-12-22 晚本账户由 1 倍改为 5 倍，随后改为 2 倍；“同规则 1 倍”从最初的账户接着跑。</p>
     </section>
 
     <section class="card">
@@ -83,119 +43,76 @@ summary { cursor: pointer; color: var(--ink-2); font-size: 13px; }
 
     <section class="card">
       <h2>选股排名</h2>
-      <p class="muted" id="rule" style="margin-bottom:8px"></p>
+      <p class="muted above" id="rule"></p>
       <div class="scroll"><table id="market"></table></div>
     </section>
 
     <section class="card">
       <h2>成交记录</h2>
-      <div class="scroll"><table id="trades"></table></div>
+      <div class="scroll"><table id="trades" class="names"></table></div>
     </section>
   </div>
 
   <section class="card" id="backtest" hidden>
     <h2>历史回测（真实美股日线，不是模拟盘成绩）</h2>
-    <div class="scroll"><table id="backtestTable"></table></div>
-    <p class="muted" id="backtestNote" style="margin-top:10px"></p>
+    <div class="scroll"><table id="backtestTable" class="names"></table></div>
+    <p class="muted below" id="backtestNote"></p>
   </section>
 </main>
+<script src="common.js"></script>
 <script src="chart.js"></script>
 <script>
-const $ = id => document.getElementById(id);
-const usd = (v, d = 2) => (v < 0 ? "−$" : "$") + Math.abs(v).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
-const signedUsd = v => (v >= 0.005 ? "+" : "") + usd(Math.abs(v) < 0.005 ? 0 : v);
-const pct = (v, d = 2) => { const r = +(v * 100).toFixed(d); return (r > 0 ? "+" : r < 0 ? "−" : "") + Math.abs(r).toFixed(d) + "%"; };
-const time = (ts, opts) => new Date(ts).toLocaleString("zh-CN", { hour12: false, timeZone: "Asia/Shanghai", ...opts });
-const minute = ts => time(ts, { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
-const day = ts => time(ts, { year: "numeric", month: "2-digit", day: "2-digit" });
-const get = name => fetch(`data/${name}.json?t=${Date.now()}`).then(r => r.ok ? r.json() : null);
+const gain = v => (v >= 0.005 ? "+" : "") + usd(Math.abs(v) < 0.005 ? 0 : v);
 
-function el(tag, text, attrs = {}) {
-  const node = document.createElement(tag);
-  if (text != null) node.textContent = text;
-  for (const k in attrs) node.setAttribute(k, attrs[k]);
-  return node;
-}
-function table(id, heads, rows, empty) {
-  const head = el("tr"), body = el("tbody"), top = el("thead");
-  heads.forEach(h => head.append(el("th", h, { scope: "col" })));
-  top.append(head);
-  rows.forEach(r => { const tr = el("tr"); r.forEach(c => tr.append(el("td", c))); body.append(tr); });
-  if (!rows.length) { const tr = el("tr"); tr.append(el("td", empty, { colspan: heads.length })); body.append(tr); }
-  $(id).replaceChildren(top, body);
-}
-
-let SERIES = [["本账户", 1], ["同规则 1 倍", 4], ["7 只等权持有", 2], ["只持有 SPY", 3]];
 function showAccount(latest, state, history, trades) {
-  const start = state.start_cash, total = latest.equity;
+  const start = state.start_cash, total = latest.equity, times = latest.config.leverage || 1, plan = latest.config.strategy;
   $("account").hidden = false;
-  const times = latest.config.leverage || 1;
-  SERIES[0][0] = `本账户（${times} 倍）`;
-  if (times === 1) SERIES = SERIES.filter(s => s[1] !== 4);
   $("updated").textContent = `更新于 ${minute(latest.ts)}（北京时间）· 每天自动更新几次 · 开户 ${day(state.started)}` + (latest.freeze ? ` · 规则冻结到 ${latest.freeze.until}` : "");
-  const notes = [...latest.notes];
-  const hours = (Date.now() - latest.ts) / 36e5;
-  if (latest.freeze && latest.freeze.changed.length) notes.unshift(`规则和冻结时不一样：${latest.freeze.changed.join("、")}`);
-  if (hours > 24) notes.unshift(`已经 ${Math.floor(hours)} 小时没有更新，请到 GitHub 的 Actions 页面查看运行情况。`);
-  if (notes.length) { $("notes").hidden = false; $("notes").replaceChildren(...notes.map(n => el("p", "⚠ " + n))); }
+  remind(latest, 1);
 
   $("equity").textContent = usd(total);
-  $("change").textContent = `${signedUsd(total - start)}（${pct(total / start - 1)}），起始 ${usd(start, 0)}`;
-  let peak = -Infinity, drawdown = 0;
-  for (const p of [[0, start], ...history]) { peak = Math.max(peak, p[1]); drawdown = Math.min(drawdown, p[1] / peak - 1); }
+  $("change").textContent = `${gain(total - start)}（${pct(total / start - 1)}），起始 ${usd(start, 0)}`;
+  let peak = start, drawdown = 0;
+  for (const p of history) { peak = Math.max(peak, p[1]); drawdown = Math.min(drawdown, p[1] / peak - 1); }
   const held = latest.market.filter(m => m.qty > 0), value = held.reduce((a, m) => a + m.qty * m.price, 0);
   const tiles = [["7 只等权持有", pct(latest.hold / start - 1)], ["只持有 SPY", latest.spy == null ? "–" : pct(latest.spy / start - 1)],
-    ...(latest.plain == null ? [] : [["同规则 1 倍", pct(latest.plain / start - 1)]]),
-    ["最大回撤", pct(drawdown)], ["实际杠杆", total > 0 ? (value / total).toFixed(2) + " 倍" : "–"],
+    ["同规则 1 倍", latest.plain == null ? "–" : pct(latest.plain / start - 1)], ["最大回撤", pct(drawdown)],
+    ["实际杠杆", total > 0 ? (value / total).toFixed(2) + " 倍" : "–"],
     ["距离强平", latest.liquidated ? "已爆仓" : latest.room == null ? "–" : "再跌 " + (latest.room * 100).toFixed(1) + "%"],
     ["已付手续费", usd(state.fees)], ["资金费净支出", usd(state.funding)]];
   $("tiles").replaceChildren(...tiles.map(([k, v]) => { const d = el("div"); d.append(el("span", k, { class: "muted" }), el("b", v)); return d; }));
 
-  let range = 0, focus = 1;
-  const colour = k => k === focus ? "--s1" : k === 3 ? "--ink" : "--quiet";
-  const redraw = () => draw($("plot"), range ? history.filter(p => p[0] >= latest.ts - range * 864e5) : history,
-    [...SERIES].sort((a, b) => (b[1] === focus) - (a[1] === focus)).map(([name, k]) => [name, colour(k), k]));
-  $("black").textContent = matchMedia("(prefers-color-scheme: dark)").matches ? "白" : "黑";
-  $("legend").replaceChildren(...SERIES.filter(s => s[1] !== 3).map(([name, k]) => {
-    const b = el("button", name, { type: "button", "aria-pressed": k === focus });
-    b.onclick = () => { focus = k; for (const o of $("legend").children) o.setAttribute("aria-pressed", o === b); redraw(); };
-    return b; }));
-  $("ranges").replaceChildren(...[["7 天", 7], ["30 天", 30], ["全部", 0]].map(([name, d]) => {
-    const b = el("button", name, { type: "button", "aria-pressed": d === range });
-    b.onclick = () => { range = d; for (const o of $("ranges").children) o.setAttribute("aria-pressed", o === b); redraw(); };
-    return b; }));
-  redraw();
-  let width = innerWidth;
-  addEventListener("resize", () => { if (innerWidth !== width) { width = innerWidth; redraw(); } });
+  // equity.json 每行：[时间, 本账户, 7 只等权, SPY, 同规则 1 倍]
+  const names = [[`本账户（${times} 倍）`, 1], ["同规则 1 倍", 4], ["7 只等权持有", 2]], spy = ["只持有 SPY", 3], all = [...names, spy];
+  curve(history, names, focus => [...names.filter(s => s[1] === focus).map(([name, k]) => [name, "--blue", k]), [spy[0], "--ink", spy[1]],
+    ...names.filter(s => s[1] !== focus).map(([name, k]) => [name, "--quiet", k])]);
   const daily = new Map(history.map(p => [day(p[0]), p]));
-  table("equityTable", ["日期", ...SERIES.map(s => s[0])], [...daily].reverse().map(([d, p]) => [d, ...SERIES.map(([, k]) => p[k] == null ? "–" : usd(p[k]))]), "暂无记录");
+  table("daily", ["日期", ...all.map(s => s[0])], [...daily].reverse().map(([d, p]) => [d, ...all.map(([, k]) => p[k] == null ? "–" : usd(p[k], 0))]));
 
-  table("positions", ["股票", "数量", "成本价", "现价", "市值", "占权益", "浮动盈亏"], held.map(m => [m.symbol, m.qty.toFixed(2), usd(m.entry), usd(m.price),
-    usd(m.qty * m.price), total > 0 ? (m.qty * m.price / total * 100).toFixed(0) + "%" : "–", `${signedUsd(m.qty * (m.price - m.entry))}（${pct(m.price / m.entry - 1)}）`]), "目前空仓");
-  const plan = latest.config.strategy;
+  table("positions", ["股票", "现价", "市值", "浮动盈亏", "数量", "成本价", "占权益"], held.map(m => [m.symbol, usd(m.price), usd(m.qty * m.price, 0),
+    `${gain(m.qty * (m.price - m.entry))}（${pct(m.price / m.entry - 1)}）`, m.qty.toFixed(2), usd(m.entry), total > 0 ? (m.qty * m.price / total * 100).toFixed(0) + "%" : "–"]), { empty: "目前空仓" });
   $("rule").textContent = `每月调仓一次：买入过去 ${plan.lookback_days} 个交易日涨得最多的 ${plan.top_n} 只，下跌的不买。总仓位为权益的 ${times} 倍，调仓后不再每天补足。`
     + (latest.signal_date ? `排名按 ${latest.signal_date} 收盘价计算，月内会变，但只在下次调仓时使用。` : "");
   const ranked = [...latest.market].sort((a, b) => (b.momentum ?? -9) - (a.momentum ?? -9));
-  table("market", ["股票", `${plan.lookback_days} 日涨幅`, "OKX 现价", "美股收盘价", "现价较收盘", "持有"], ranked.map(m => [m.symbol,
-    m.momentum == null ? "–" : pct(m.momentum, 1), usd(m.price), m.close == null ? "–" : usd(m.close), m.close == null ? "–" : pct(m.price / m.close - 1), m.qty > 0 ? "✓" : "–"]), "暂无数据");
+  table("market", ["股票", "持有", `${plan.lookback_days} 日涨幅`, "OKX 现价", "美股收盘", "相差"], ranked.map(m => [m.symbol, m.qty > 0 ? "✓" : "–",
+    m.momentum == null ? "–" : pct(m.momentum, 1), usd(m.price), m.close == null ? "–" : usd(m.close), m.close == null ? "–" : pct(m.price / m.close - 1)]));
   table("trades", ["时间（北京）", "股票", "方向", "数量", "成交价", "手续费", "已实现盈亏"], [...trades].reverse().slice(0, 100).map(t => [minute(t.ts), t.symbol,
-    { buy: "买入", sell: "卖出", liquidation: "强平" }[t.side], t.qty.toFixed(2), usd(t.price), usd(t.fee), t.side === "buy" ? "–" : signedUsd(t.realized)]), "暂无成交");
+    { buy: "买入", sell: "卖出", liquidation: "强平" }[t.side], t.qty.toFixed(2), usd(t.price), usd(t.fee), t.side === "buy" ? "–" : gain(t.realized)]), { empty: "暂无成交" });
 }
 
 function showBacktest(b) {
   $("backtest").hidden = false;
   table("backtestTable", ["方案", ...b.periods.flatMap(p => [`${p} 年化`, "最大回撤"])],
-    b.rows.slice(0, 3).map(r =>  // 只列最优方案和对照，其余见研究报告
-       [r.name, ...r.results.flatMap(x => [pct(x.annual, 1), pct(x.drawdown, 1)])]));
+    b.rows.slice(0, 3).map(r => [r.name, ...r.results.flatMap(x => [pct(x.annual, 1), pct(x.drawdown, 1)])]));  // 只列最优方案和对照，其余见研究报告
   $("backtestNote").textContent = `以下都是 1 倍杠杆。数据到 ${b.through}，已扣手续费和滑点，资金费按每年 ${(b.funding * 100).toFixed(0)}% 假设。`
     + "这 7 只是今天回头看的赢家，所以全部数字都偏乐观；去掉 NVDA 和 TSLA 后，本策略并不比一直持有更好。这里只列最优方案和对照，全部结果见仓库的研究报告。";
 }
 
 Promise.all(["latest", "state", "equity", "trades", "backtest"].map(get)).then(([latest, state, history, trades, backtest]) => {
-  if (latest && state && history) showAccount(latest, state, history, trades || []);
-  else $("updated").textContent = "还没有运行记录，第一轮运行后会显示在这里。";
   if (backtest) showBacktest(backtest);
-}).catch(() => { $("updated").textContent = "数据读取失败，请稍后刷新。"; });
+  if (!latest || !state || !history) throw new Error("账户数据没有读到");
+  showAccount(latest, state, history, trades || []);
+}).catch(e => { console.error(e); $("updated").textContent = FAILED; });
 </script>
 </body>
 </html>
