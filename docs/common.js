@@ -1,4 +1,4 @@
-// 四个网页共用的小工具。
+// 四个网页共用的小工具。改了 common.js、common.css 或 chart.js，要把四个网页里的 ?v= 加一，否则浏览器会把新网页和缓存里的旧文件配在一起。
 const $ = id => document.getElementById(id);
 const FAILED = "数据读取失败，请检查网络后刷新。";
 

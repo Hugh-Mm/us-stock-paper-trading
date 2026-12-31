@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>指标组合</title>
-<link rel="stylesheet" href="common.css">
+<link rel="stylesheet" href="common.css?v=2">
 <style>
 .group { display: grid; grid-template-columns: 64px 1fr; gap: 4px 10px; padding: 9px 0; border-top: 1px solid var(--line); }
 .group:first-of-type { border-top: 0; }
@@ -57,7 +57,7 @@ td button { font-size: inherit; text-align: left; color: var(--blue); border: 0;
     </section>
   </div>
 </main>
-<script src="common.js"></script>
+<script src="common.js?v=2"></script>
 <script>
 const POOL = { okx: "OKX 美股", large_2011: "2011 年大盘股" };
 const num = v => v == null ? "–" : (v / 100).toFixed(1).replace("-0.0", "0.0").replace("-", "−");  // 文件里的 t 值放大了 100 倍

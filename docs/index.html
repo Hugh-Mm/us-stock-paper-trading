@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>美股模拟盘</title>
-<link rel="stylesheet" href="common.css">
+<link rel="stylesheet" href="common.css?v=2">
 <style>
 .hero { font-size: 40px; font-weight: 650; line-height: 1.2; margin: 2px 0 4px; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 14px; margin-top: 18px;
@@ -59,8 +59,8 @@
     <p class="muted below" id="backtestNote"></p>
   </section>
 </main>
-<script src="common.js"></script>
-<script src="chart.js"></script>
+<script src="common.js?v=2"></script>
+<script src="chart.js?v=2"></script>
 <script>
 const gain = v => (v >= 0.005 ? "+" : "") + usd(Math.abs(v) < 0.005 ? 0 : v);
 
